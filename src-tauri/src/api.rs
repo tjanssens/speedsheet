@@ -22,6 +22,8 @@ pub struct SheetInfo {
     pub filter: Option<Filter>,
     pub header: bool,
     pub col_widths: Vec<Option<f32>>,
+    /// Color of the sheet tab (0xRRGGBB).
+    pub tab_color: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -71,13 +73,15 @@ pub fn info(wb: &Workbook) -> BookInfo {
                 filter: s.filter.clone(),
                 header: s.autofilter.is_some() || s.filter.as_ref().map(|f| f.header).unwrap_or_else(|| ops::guess_header(s)),
                 col_widths: s.col_widths.clone(),
+                tab_color: s.tab_color,
             })
             .collect(),
     }
 }
 
 /// Layout of a sheet in view coordinates: what the grid needs besides cell contents.
-fn layout(s: &speedsheet_core::Sheet) -> Json {
+fn layout(wb: &Workbook, sheet: usize) -> Json {
+    let s = &wb.sheets[sheet];
     // Row heights as runs of [first view row, count, height px].
     let mut runs: Vec<(usize, usize, f32)> = Vec::new();
     let mut push = |vr: usize, h: f32| match runs.last_mut() {
@@ -114,7 +118,25 @@ fn layout(s: &speedsheet_core::Sheet) -> Json {
     let autofilter = s
         .autofilter
         .and_then(|a| s.view_row(a.r0 as usize).map(|vr| json!({ "row": vr, "dataRow": a.r0, "c0": a.c0, "c1": a.c1 })));
+    // Check boxes whose rows are in view: corners in view rows, and their state.
+    let checkboxes: Vec<Json> = s
+        .checkboxes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| {
+            let r0 = s.view_row(b.from.row as usize)?;
+            let r1 = s.view_row(b.to.row as usize)?;
+            Some(json!({
+                "index": i,
+                "r0": r0, "c0": b.from.col, "dx0": b.from.dx, "dy0": b.from.dy,
+                "r1": r1, "c1": b.to.col, "dx1": b.to.dx, "dy1": b.to.dy,
+                "label": b.label,
+                "state": wb.checkbox_state(sheet, i),
+            }))
+        })
+        .collect();
     json!({
+        "checkboxes": checkboxes,
         "rowHeights": runs,
         "defaultRowHeight": s.default_row_height,
         "defaultColWidth": s.default_col_width,
@@ -310,6 +332,17 @@ pub fn dispatch(wb: &mut Workbook, cmd: &str, a: Json) -> Result<Json, String> {
                 None => ok(Json::Null),
             }
         }
+        "toggle_checkbox" => {
+            #[derive(Deserialize)]
+            struct A {
+                sheet: usize,
+                index: usize,
+            }
+            let A { sheet, index } = args(a)?;
+            sheet_ok(wb, sheet)?;
+            let ch = wb.toggle_checkbox(sheet, index).map_err(e)?;
+            ok(edit_result(wb, ch))
+        }
         "undo" => {
             let ch = wb.undo();
             ok(ch.map(|c| edit_result(wb, c)))
@@ -470,7 +503,7 @@ pub fn dispatch(wb: &mut Workbook, cmd: &str, a: Json) -> Result<Json, String> {
         "get_layout" => {
             let SheetArg { sheet } = args(a)?;
             sheet_ok(wb, sheet)?;
-            ok(layout(&wb.sheets[sheet]))
+            ok(layout(wb, sheet))
         }
         "print_html" => {
             let r: Rect = args(a)?;
@@ -494,6 +527,7 @@ const CHANGES_DOC: &[&str] = &[
     "set_format",
     "fill",
     "fill_auto",
+    "toggle_checkbox",
     "undo",
     "redo",
     "sort",

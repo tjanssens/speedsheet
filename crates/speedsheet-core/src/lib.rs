@@ -10,6 +10,8 @@
 #![cfg_attr(not(test), deny(clippy::string_slice, clippy::unwrap_used))]
 
 mod clock;
+pub mod controls;
+pub mod docprops;
 pub mod fill;
 pub mod filter;
 pub mod formula;
@@ -19,6 +21,8 @@ pub mod layout;
 pub mod nav;
 pub mod numfmt;
 pub mod ops;
+pub mod page;
+pub mod rich;
 pub mod shared;
 pub mod sheet;
 pub mod style;

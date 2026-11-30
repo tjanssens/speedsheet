@@ -410,6 +410,7 @@ impl Context for Recalc<'_> {
                 match cell {
                     Cell::Empty => {}
                     Cell::Value(v) => f(r as u32, c as u32, v),
+                    Cell::Rich(rt) => f(r as u32, c as u32, &rt.value),
                     Cell::Formula(fc) => {
                         let p = (rng.sheet as u32, r as u32, c as u32);
                         if self.dirty.contains(&p) || self.results.contains_key(&p) {

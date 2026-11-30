@@ -47,7 +47,8 @@ export function applyInfo(info: BookInfo, focusSheet = app.sheet) {
   if (!app.layoutKey.startsWith(`${app.bookGen}:${app.sheet}:`)) grid.setLayout(null);
   grid.setSheet(app.sheet, s.rows, s.cols, s.colWidths, filterCols);
   spawn(loadStyles());
-  spawn(loadLayout());
+  // Check boxes show cell values (a linked cell) and their own state: refresh them on every change.
+  spawn(loadLayout(grid.checkboxes.length > 0));
   renderTabs();
   spawn(updateTitle());
   updateButtons();
@@ -101,6 +102,10 @@ export function renderTabs() {
     b.setAttribute("aria-selected", String(i === app.sheet));
     b.textContent = s.name + (s.filter ? " ⏷" : "");
     b.title = s.name;
+    if (s.tabColor !== null && s.tabColor !== undefined) {
+      b.classList.add("colored");
+      b.style.setProperty("--tab-color", `#${s.tabColor.toString(16).padStart(6, "0")}`);
+    }
     b.onclick = () => switchSheet(i);
     b.ondblclick = () => renameTab(i, b);
     b.oncontextmenu = (e) => {
