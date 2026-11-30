@@ -24,8 +24,9 @@ export function themeRows(): number[][] {
   return rows;
 }
 
-/** Ctrl+1 … Ctrl+9, Ctrl+0: ten fill colors the user can set; the standard colors at first. */
-export const QUICK_DEFAULT = STANDARD;
+/** Ctrl+1 … Ctrl+9: nine fill colors the user can set; standard colors at first (Ctrl+0 takes
+ * the colors off). */
+export const QUICK_DEFAULT = [0xc00000, 0xff0000, 0xffc000, 0xffff00, 0x92d050, 0x00b050, 0x00b0f0, 0x0070c0, 0x7030a0];
 
 /** The stored quick colors ("#rrggbb,..."), with defaults for anything missing or broken. */
 export function parseQuickColors(stored: string | null): number[] {
@@ -40,14 +41,12 @@ export function formatQuickColors(colors: number[]) {
   return colors.map((c) => "#" + c.toString(16).padStart(6, "0")).join(",");
 }
 
-/** Which quick color a key is for: the digit keys (also with Shift, as on AZERTY) and the
- * numeric keypad, 1 … 9 then 0 for the tenth. Uses the physical key, not the character. */
-export function quickSlot(code: string): number | null {
+/** Which digit key this is: 1 … 9 for the quick colors, 0 for "no colors". The digit row (also
+ * with Shift, as on AZERTY) and the numeric keypad, by physical key, not by character. */
+export function quickDigit(code: string): number | null {
   const m = /^(?:Digit|Numpad)([0-9])$/.exec(code);
-  if (!m) return null;
-  const d = Number(m[1]);
-  return d === 0 ? 9 : d - 1;
+  return m ? Number(m[1]) : null;
 }
 
-/** "Ctrl+1" … "Ctrl+0" for slot 0 … 9. */
-export const quickKey = (slot: number, mod = "Ctrl") => `${mod}+${(slot + 1) % 10}`;
+/** "Ctrl+1" … "Ctrl+9" for quick color 0 … 8. */
+export const quickKey = (slot: number, mod = "Ctrl") => `${mod}+${slot + 1}`;

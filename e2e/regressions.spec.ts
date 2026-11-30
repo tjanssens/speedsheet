@@ -110,14 +110,22 @@ test("the toolbar changes the fill and text color of the selected cells", async 
   const back = await styleOf(19, 7);
   expect([back.fill, back.color]).toEqual([undefined, undefined]);
 
-  // Quick colors: Ctrl+2 fills with the second one (red at first), Ctrl+0 with the tenth.
+  // Quick colors: Ctrl+2 fills with the second one (red at first), Ctrl+9 with the ninth,
+  // Ctrl+0 takes fill and text color off.
   // (Undo put the cursor on H20 alone.)
   await page.keyboard.press("Control+2");
   await settled();
   expect((await styleOf(19, 7)).fill).toBe(0xff0000);
-  await page.keyboard.press("Control+0");
+  await page.keyboard.press("Control+9");
   await settled();
   expect((await styleOf(19, 7)).fill).toBe(0x7030a0);
+  await page.locator('[data-cmd="textColor"]').click();
+  await page.locator('#popover .swatch[data-color="#0070c0"]').first().click();
+  await settled();
+  await page.keyboard.press("Control+0");
+  await settled();
+  const cleared = await styleOf(19, 7);
+  expect([cleared.fill, cleared.color]).toEqual([undefined, undefined]);
 
   // The context menu offers the palette too, for the cell clicked.
   const box = (await page.locator("#scroller").boundingBox())!;

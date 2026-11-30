@@ -143,6 +143,8 @@ export interface QuickColorsOpts {
   colors: number[];
   /** The shortcut shown for each color ("Ctrl+1"). */
   keyOf: (slot: number) => string;
+  /** The shortcut that takes the colors off ("Ctrl+0"). */
+  clearKey: string;
   onChange: (slot: number, color: number) => void;
   onReset: () => void;
 }
@@ -167,7 +169,7 @@ export function openQuickColors(o: QuickColorsOpts) {
   done.onclick = closePopover;
   pop.append(
     el("h3", { textContent: "Quick fill colors" }),
-    el("div", { className: "note", textContent: "Select cells and press the shortcut to fill them." }),
+    el("div", { className: "note", textContent: `Select cells and press the shortcut to fill them. ${o.clearKey} takes fill and text color off.` }),
     list,
     el("div", { className: "actions" }, reset, done),
   );

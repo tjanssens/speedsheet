@@ -6,7 +6,7 @@ import { afterEdit, applyInfo, markModified, switchSheet } from "./book";
 import { clearSelection, copy, paste } from "./clipboard";
 import { commitEdit } from "./editing";
 import { openFeedback } from "./feedback";
-import { cmdFillColor, cmdTextColor, editQuickColors, pickColor, setupFormat } from "./format";
+import { clearColors, cmdFillColor, cmdTextColor, editQuickColors, pickColor, setupFormat } from "./format";
 import { cmdNew, cmdOpen, cmdSave, cmdUndo } from "./files";
 import type { Rect } from "./grid";
 import { openMenu } from "./popover";
@@ -201,7 +201,8 @@ export function setupCommands() {
       { separator: true },
       { label: "Fill color…", action: () => pickColor("fill", { x, y }) },
       { label: "Text color…", action: () => pickColor("color", { x, y }) },
-      { label: "Quick colors…", hint: isMac ? "⌘1 … ⌘0" : "Ctrl+1 … 0", action: () => editQuickColors({ x, y }) },
+      { label: "No colors", hint: isMac ? "⌘0" : "Ctrl+0", action: () => clearColors() },
+      { label: "Quick colors…", hint: isMac ? "⌘1 … ⌘9" : "Ctrl+1 … 9", action: () => editQuickColors({ x, y }) },
       { separator: true },
       { label: "Sort A → Z", action: () => spawn(cmdSort(true), "Can't sort") },
       { label: "Sort Z → A", action: () => spawn(cmdSort(false), "Can't sort") },

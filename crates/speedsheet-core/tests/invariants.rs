@@ -89,7 +89,11 @@ fn op(mix: Mix) -> impl Strategy<Value = Op> {
     let fill =
         (sheet.clone(), 0..ROWS, 0..COLS, 1..4usize).prop_map(|(sheet, row, col, len)| Op::FillDown { sheet, row, col, len });
     let color = prop_oneof![Just(None), Just(Some(0xFFFF00u32)), Just(Some(0x1F4E79)), Just(Some(0))];
-    let change = prop_oneof![color.clone().prop_map(FormatChange::Fill), color.prop_map(FormatChange::Color)];
+    let change = prop_oneof![
+        color.clone().prop_map(FormatChange::Fill),
+        color.prop_map(FormatChange::Color),
+        Just(FormatChange::NoColors)
+    ];
     let format = (sheet.clone(), 0..ROWS + 2, 0..COLS + 1, 0..3usize, 0..2usize, change)
         .prop_map(|(sheet, r0, c0, h, w, change)| Op::Format { sheet, r0, c0, r1: r0 + h, c1: c0 + w, change });
     let rename = (sheet.clone(), prop::sample::select(vec!["Data", "Totals", "Sheet9"]))

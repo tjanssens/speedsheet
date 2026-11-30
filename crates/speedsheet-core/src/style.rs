@@ -98,6 +98,8 @@ pub struct CellStyle {
 pub enum FormatChange {
     Fill(Option<u32>),
     Color(Option<u32>),
+    /// No fill and the automatic text color, in one step.
+    NoColors,
 }
 
 impl FormatChange {
@@ -108,6 +110,10 @@ impl FormatChange {
             FormatChange::Fill(c) => out.fill = c.map(|c| c & 0xFF_FFFF),
             // Black is the automatic text color, as when reading a file.
             FormatChange::Color(c) => out.color = c.map(|c| c & 0xFF_FFFF).filter(|&c| c != 0),
+            FormatChange::NoColors => {
+                out.fill = None;
+                out.color = None;
+            }
         }
         out
     }

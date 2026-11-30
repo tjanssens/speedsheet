@@ -437,6 +437,16 @@ fn cell_fill_and_text_color_can_be_changed() {
     wb.format(0, 0, 0, 0, 0, FormatChange::Color(None)).unwrap();
     assert_eq!(wb.sheets[0].style_id(0, 0), 0);
 
+    // Ctrl+0: fill and text color off in one step.
+    wb.format(0, 0, 0, 0, 0, FormatChange::Fill(Some(0xFFFF00))).unwrap();
+    wb.format(0, 0, 0, 0, 0, FormatChange::Color(Some(0x0070C0))).unwrap();
+    wb.format(0, 0, 0, 0, 0, FormatChange::NoColors).unwrap();
+    assert_eq!(wb.sheets[0].style_id(0, 0), 0);
+    wb.undo();
+    assert_eq!(style_of(&wb, 0, 0, 0).fill, Some(0xFFFF00));
+    assert_eq!(style_of(&wb, 0, 0, 0).color, Some(0x0070C0));
+    wb.redo();
+
     // An empty cell can be colored too, and the colors are saved.
     wb.format(0, 3, 2, 3, 2, FormatChange::Fill(Some(0x00B050))).unwrap();
     let dir = tempfile::tempdir().unwrap();

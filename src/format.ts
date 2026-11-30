@@ -1,5 +1,5 @@
 // Cell formatting: fill color and text color for the selection, from the toolbar, the context
-// menu and the quick color shortcuts (Ctrl+1 … Ctrl+0).
+// menu and the shortcuts (Ctrl+1 … Ctrl+9 quick colors, Ctrl+0 no colors).
 import { call, type EditResult } from "./api";
 import { app, curSheet, grid } from "./app";
 import { afterEdit } from "./book";
@@ -32,8 +32,17 @@ const quickPrefs = {
   },
 };
 
+type Change = { fill: number | null } | { color: number | null } | "noColors";
+
 /** Apply a fill or text color (null: none) to the selected cells. */
 export async function setColor(target: ColorTarget, color: number | null) {
+  await applyChange(target === "fill" ? { fill: color } : { color });
+}
+
+/** Ctrl+0: no fill and the automatic text color. */
+export const clearColors = () => spawn(applyChange("noColors"), "Can't change the color");
+
+async function applyChange(change: Change) {
   await commitEdit(0, 0);
   const s = curSheet();
   const sel = grid.selection;
@@ -44,7 +53,6 @@ export async function setColor(target: ColorTarget, color: number | null) {
     r1: sel.r1 >= grid.rowCount - 1 ? Math.max(sel.r0, s.rows - 1) : sel.r1,
     c1: sel.c1 >= grid.colCount - 1 ? Math.max(sel.c0, s.cols - 1) : sel.c1,
   };
-  const change = target === "fill" ? { fill: color } : { color };
   const res = await call<EditResult>("set_format", { sheet: app.sheet, ...r, change });
   afterEdit(res, false);
 }
@@ -75,11 +83,11 @@ export function pickColor(target: ColorTarget, at?: { x: number; y: number }) {
       }
       spawn(setColor(target, c), "Can't change the color");
     },
-    footer: target === "fill" ? { label: `Quick colors (${modName}+1 … ${modName}+0)…`, action: () => editQuickColors({ x, y }) } : undefined,
+    footer: target === "fill" ? { label: `Quick colors (${modName}+1 … ${modName}+9)…`, action: () => editQuickColors({ x, y }) } : undefined,
   });
 }
 
-/** Fill the selection with quick color `slot` (0 … 9). */
+/** Fill the selection with quick color `slot` (0 … 8, for Ctrl+1 … Ctrl+9). */
 export function applyQuickColor(slot: number) {
   const c = app.quickColors[slot];
   if (c === undefined) return;
@@ -93,6 +101,7 @@ export function editQuickColors(at: { x: number; y: number }) {
     ...at,
     colors: app.quickColors,
     keyOf: (slot) => quickKey(slot, modName),
+    clearKey: `${modName}+0`,
     onChange: (slot, color) => {
       app.quickColors[slot] = color;
       quickPrefs.save(app.quickColors);
