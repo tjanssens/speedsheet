@@ -400,3 +400,103 @@ fn search_counts_characters_whose_lowercase_is_longer() {
     assert_eq!(show(&wb, 0, 1, 2), "1");
     assert_eq!(show(&wb, 0, 1, 3), "3");
 }
+
+// ---- Issue #28: "ik kan de kleuren van een cel niet wijzigen" (cell colors could not be changed).
+
+fn style_of(wb: &Workbook, sheet: usize, r: usize, c: usize) -> speedsheet_core::style::CellStyle {
+    wb.styles[wb.sheets[sheet].style_id(r, c) as usize].clone()
+}
+
+#[test]
+fn cell_fill_and_text_color_can_be_changed() {
+    use speedsheet_core::style::FormatChange;
+    let mut wb = wb_with(&[&["a", "b"], &["c", "d"]]);
+    wb.format(0, 0, 0, 1, 1, FormatChange::Fill(Some(0xFFFF00))).unwrap();
+    wb.format(0, 0, 0, 0, 0, FormatChange::Color(Some(0xC00000))).unwrap();
+    assert_eq!(style_of(&wb, 0, 0, 0).fill, Some(0xFFFF00));
+    assert_eq!(style_of(&wb, 0, 0, 0).color, Some(0xC00000));
+    assert_eq!(style_of(&wb, 0, 1, 1).fill, Some(0xFFFF00));
+    assert_eq!(style_of(&wb, 0, 1, 1).color, None);
+    // Cells with the same format share one style.
+    assert_eq!(wb.sheets[0].style_id(0, 1), wb.sheets[0].style_id(1, 0));
+    assert!(wb.modified);
+
+    // Undo and redo, one step per change.
+    wb.undo();
+    assert_eq!(style_of(&wb, 0, 0, 0).color, None);
+    assert_eq!(style_of(&wb, 0, 0, 0).fill, Some(0xFFFF00));
+    wb.undo();
+    assert_eq!(wb.sheets[0].style_id(0, 0), 0);
+    assert_eq!(wb.sheets[0].style_id(1, 1), 0);
+    wb.redo();
+    wb.redo();
+    assert_eq!(style_of(&wb, 0, 0, 0).color, Some(0xC00000));
+
+    // "No fill" and "Automatic" take the color off again.
+    wb.format(0, 0, 0, 0, 0, FormatChange::Fill(None)).unwrap();
+    wb.format(0, 0, 0, 0, 0, FormatChange::Color(None)).unwrap();
+    assert_eq!(wb.sheets[0].style_id(0, 0), 0);
+
+    // Ctrl+0: fill and text color off in one step.
+    wb.format(0, 0, 0, 0, 0, FormatChange::Fill(Some(0xFFFF00))).unwrap();
+    wb.format(0, 0, 0, 0, 0, FormatChange::Color(Some(0x0070C0))).unwrap();
+    wb.format(0, 0, 0, 0, 0, FormatChange::NoColors).unwrap();
+    assert_eq!(wb.sheets[0].style_id(0, 0), 0);
+    wb.undo();
+    assert_eq!(style_of(&wb, 0, 0, 0).fill, Some(0xFFFF00));
+    assert_eq!(style_of(&wb, 0, 0, 0).color, Some(0x0070C0));
+    wb.redo();
+
+    // An empty cell can be colored too, and the colors are saved.
+    wb.format(0, 3, 2, 3, 2, FormatChange::Fill(Some(0x00B050))).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("colors.xlsx");
+    speedsheet_core::io::save(&mut wb, &path, 0).unwrap();
+    let back = speedsheet_core::io::open(&path).unwrap();
+    assert_eq!(style_of(&back, 0, 0, 1).fill, Some(0xFFFF00));
+    assert_eq!(style_of(&back, 0, 3, 2).fill, Some(0x00B050));
+}
+
+#[test]
+fn coloring_keeps_the_rest_of_the_format() {
+    use speedsheet_core::style::{CellStyle, FormatChange};
+    let mut wb = wb_with(&[&["5"]]);
+    wb.styles.push(CellStyle { bold: true, num_fmt: Some("0.00".into()), ..Default::default() });
+    wb.sheets[0].set_style_id(0, 0, 1);
+    wb.format(0, 0, 0, 0, 0, FormatChange::Fill(Some(0x123456))).unwrap();
+    let s = style_of(&wb, 0, 0, 0);
+    assert!(s.bold);
+    assert_eq!(s.num_fmt.as_deref(), Some("0.00"));
+    assert_eq!(s.fill, Some(0x123456));
+}
+
+#[test]
+fn coloring_a_filtered_range_skips_hidden_rows() {
+    use speedsheet_core::style::FormatChange;
+    use speedsheet_core::{Filter, FilterCond, FilterOp};
+    let mut wb = wb_with(&[&["city"], &["Gent"], &["Brugge"], &["Gent"]]);
+    let f = FilterCond { col: 0, op: FilterOp::Equals { value: "Gent".into() } };
+    wb.set_filter(0, Some(Filter { header: true, conds: vec![f] })).unwrap();
+    // View rows 1..=2 are data rows 1 and 3.
+    wb.format(0, 1, 0, 2, 0, FormatChange::Fill(Some(0xFF0000))).unwrap();
+    assert_eq!(style_of(&wb, 0, 1, 0).fill, Some(0xFF0000));
+    assert_eq!(style_of(&wb, 0, 2, 0).fill, None);
+    assert_eq!(style_of(&wb, 0, 3, 0).fill, Some(0xFF0000));
+}
+
+#[test]
+fn coloring_stops_at_the_sheet_edge() {
+    use speedsheet_core::style::FormatChange;
+    use speedsheet_core::{MAX_COLS, MAX_ROWS};
+    let mut wb = Workbook::new();
+    let last_col = MAX_COLS - 1;
+    let ch = wb.format(0, MAX_ROWS - 1, last_col - 1, MAX_ROWS + 3, last_col + 5, FormatChange::Fill(Some(0xFF))).unwrap();
+    assert_eq!((ch.row, ch.col), (MAX_ROWS - 1, last_col - 1));
+    assert_eq!(wb.sheets[0].extent(), (MAX_ROWS, MAX_COLS));
+    assert_eq!(style_of(&wb, 0, MAX_ROWS - 1, last_col).fill, Some(0xFF));
+    // Nothing to change: no undo step.
+    wb.undo();
+    assert!(!wb.can_undo());
+    wb.format(0, 0, 0, 0, 0, FormatChange::Fill(None)).unwrap();
+    assert!(!wb.can_undo());
+}

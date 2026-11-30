@@ -121,6 +121,8 @@ export interface BookInfo {
   macros: boolean;
   canUndo: boolean;
   canRedo: boolean;
+  /** Number of cell formats; grows when a new format is used. */
+  styles: number;
   sheets: SheetInfo[];
 }
 

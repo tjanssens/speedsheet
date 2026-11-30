@@ -38,6 +38,8 @@ pub struct BookInfo {
     pub macros: bool,
     pub can_undo: bool,
     pub can_redo: bool,
+    /// Number of cell formats: when it grows, the UI fetches them again (`get_styles`).
+    pub styles: usize,
     pub sheets: Vec<SheetInfo>,
 }
 
@@ -57,6 +59,7 @@ pub fn info(wb: &Workbook) -> BookInfo {
         macros: wb.vba.is_some(),
         can_undo: wb.can_undo(),
         can_redo: wb.can_redo(),
+        styles: wb.styles.len(),
         sheets: wb
             .sheets
             .iter()
@@ -271,6 +274,17 @@ pub fn dispatch(wb: &mut Workbook, cmd: &str, a: Json) -> Result<Json, String> {
             let ch = wb.clear(r.sheet, r.r0, r.c0, r.r1, r.c1).map_err(e)?;
             ok(edit_result(wb, ch))
         }
+        "set_format" => {
+            #[derive(Deserialize)]
+            struct A {
+                #[serde(flatten)]
+                rect: Rect,
+                change: speedsheet_core::style::FormatChange,
+            }
+            let A { rect: r, change } = args(a)?;
+            let ch = wb.format(r.sheet, r.r0, r.c0, r.r1, r.c1, change).map_err(e)?;
+            ok(edit_result(wb, ch))
+        }
         "fill" => {
             #[derive(Deserialize)]
             struct R {
@@ -477,6 +491,7 @@ const CHANGES_DOC: &[&str] = &[
     "set_inputs",
     "paste",
     "clear_range",
+    "set_format",
     "fill",
     "fill_auto",
     "undo",

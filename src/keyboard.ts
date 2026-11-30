@@ -5,6 +5,8 @@ import { clearSelection, copy, dropCopy, paste } from "./clipboard";
 import { openFind, cmdPrint } from "./commands";
 import { startEdit } from "./editing";
 import { cmdNew, cmdOpen, cmdSave, cmdUndo } from "./files";
+import { applyQuickColor, clearColors } from "./format";
+import { quickDigit } from "./palette";
 import { closePopover } from "./popover";
 import { cmdToggleFilter } from "./sort-filter";
 import { modKey, spawn } from "./ui";
@@ -93,6 +95,12 @@ function handleShortcut(e: KeyboardEvent) {
     const p = work();
     if (p) spawn(p, title);
   };
+  // Ctrl+1 … Ctrl+9: quick fill colors, Ctrl+0: no colors. By physical key, so AZERTY works too.
+  const digit = quickDigit(e.code);
+  if (digit !== null && !e.altKey) {
+    if (inText) return;
+    return run(() => (digit === 0 ? clearColors() : applyQuickColor(digit - 1)));
+  }
   switch (k) {
     case "s":
       return run(() => cmdSave(e.shiftKey));

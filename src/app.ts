@@ -42,10 +42,15 @@ export const app = {
   peers: { number: 1, count: 1, peers: [] } as Peers,
   /** Bumped whenever a different workbook is loaded, so styles and layouts are fetched again. */
   bookGen: 0,
-  stylesGen: -1,
+  /** Which styles the grid has: book generation and style count (`BookInfo.styles`). */
+  stylesKey: "",
   layoutKey: "",
   /** Sequence number of the latest status-bar statistics request (older answers are dropped). */
   statsSeq: 0,
+  /** The fill and text color the toolbar buttons show: the last ones picked, like Excel. */
+  lastColor: { fill: 0xffff00, color: 0xc00000 } as Record<"fill" | "color", number>,
+  /** Fill colors for Ctrl+1 … Ctrl+0, as the user set them up (format.ts loads them). */
+  quickColors: [] as number[],
 };
 
 export function curSheet() {

@@ -10,3 +10,4 @@ undo sort   1200
 save xlsx   7000
 chain in     400
 chain calc   250
+color col     100

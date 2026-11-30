@@ -10,6 +10,7 @@
 //! More cases: `PROPTEST_CASES=5000 cargo test -p speedsheet-core --test invariants`.
 
 use proptest::prelude::*;
+use speedsheet_core::style::FormatChange;
 use speedsheet_core::{input, io, FileFormat, Sheet, Workbook};
 
 const ROWS: usize = 6;
@@ -22,6 +23,7 @@ enum Op {
     Clear { sheet: usize, r0: usize, c0: usize, r1: usize, c1: usize },
     Sort { sheet: usize, col: usize, ascending: bool, header: bool },
     FillDown { sheet: usize, row: usize, col: usize, len: usize },
+    Format { sheet: usize, r0: usize, c0: usize, r1: usize, c1: usize, change: FormatChange },
     AddSheet,
     DeleteSheet { sheet: usize },
     RenameSheet { sheet: usize, name: String },
@@ -86,12 +88,21 @@ fn op(mix: Mix) -> impl Strategy<Value = Op> {
     });
     let fill =
         (sheet.clone(), 0..ROWS, 0..COLS, 1..4usize).prop_map(|(sheet, row, col, len)| Op::FillDown { sheet, row, col, len });
+    let color = prop_oneof![Just(None), Just(Some(0xFFFF00u32)), Just(Some(0x1F4E79)), Just(Some(0))];
+    let change = prop_oneof![
+        color.clone().prop_map(FormatChange::Fill),
+        color.prop_map(FormatChange::Color),
+        Just(FormatChange::NoColors)
+    ];
+    let format = (sheet.clone(), 0..ROWS + 2, 0..COLS + 1, 0..3usize, 0..2usize, change)
+        .prop_map(|(sheet, r0, c0, h, w, change)| Op::Format { sheet, r0, c0, r1: r0 + h, c1: c0 + w, change });
     let rename = (sheet.clone(), prop::sample::select(vec!["Data", "Totals", "Sheet9"]))
         .prop_map(|(sheet, name)| Op::RenameSheet { sheet, name: name.into() });
     let mut ops: Vec<(u32, BoxedStrategy<Op>)> = vec![
         (8, set.boxed()),
         (1, clear.boxed()),
         (2, fill.boxed()),
+        (2, format.boxed()),
         (1, Just(Op::AddSheet).boxed()),
         (1, sheet.clone().prop_map(|sheet| Op::DeleteSheet { sheet }).boxed()),
         (2, Just(Op::Undo).boxed()),
@@ -118,6 +129,7 @@ fn apply(wb: &mut Workbook, op: &Op) {
         Op::FillDown { sheet, row, col, len } if has(wb, *sheet) => {
             wb.fill(*sheet, (*row, *col, *row, *col), (*row, *col, row + len, *col)).is_ok()
         }
+        Op::Format { sheet, r0, c0, r1, c1, change } if has(wb, *sheet) => wb.format(*sheet, *r0, *c0, *r1, *c1, *change).is_ok(),
         Op::AddSheet => wb.add_sheet(None) > 0,
         Op::DeleteSheet { sheet } if has(wb, *sheet) => wb.delete_sheet(*sheet).is_ok(),
         Op::RenameSheet { sheet, name } if has(wb, *sheet) => wb.rename_sheet(*sheet, name.clone()).is_ok(),
@@ -127,20 +139,30 @@ fn apply(wb: &mut Workbook, op: &Op) {
     };
 }
 
-/// Per sheet: its name and, per row, (input text, displayed value) of each cell.
-type Snapshot = Vec<(String, Vec<Vec<(String, String)>>)>;
+/// What a user sees of one cell: input text, displayed value, fill and text color.
+type CellView = (String, String, Option<u32>, Option<u32>);
 
-/// Everything a user sees: sheet names, what they would edit, and what is displayed.
-/// Trailing empty cells and rows are invisible, so they are left out.
+/// Per sheet: its name and, per row, what each cell shows.
+type Snapshot = Vec<(String, Vec<Vec<CellView>>)>;
+
+/// Everything a user sees: sheet names, what they would edit, what is displayed and the cell
+/// colors. Trailing blank cells and rows are invisible, so they are left out.
 fn snapshot(wb: &Workbook) -> Snapshot {
+    let blank = |v: &CellView| v.0.is_empty() && v.1.is_empty() && v.2.is_none() && v.3.is_none();
     wb.sheets
         .iter()
         .map(|s| {
-            let mut rows: Vec<Vec<(String, String)>> = (0..s.row_count())
+            let (nrows, ncols) = s.extent();
+            let mut rows: Vec<Vec<CellView>> = (0..nrows)
                 .map(|r| {
-                    let mut row: Vec<(String, String)> =
-                        (0..s.col_count()).map(|c| (s.cell(r, c).input_text(), s.value(r, c).display())).collect();
-                    while row.last().is_some_and(|(i, v)| i.is_empty() && v.is_empty()) {
+                    let mut row: Vec<CellView> = (0..ncols)
+                        .map(|c| {
+                            let st = wb.styles.get(s.style_id(r, c) as usize);
+                            let (fill, color) = st.map_or((None, None), |st| (st.fill, st.color));
+                            (s.cell(r, c).input_text(), s.value(r, c).display(), fill, color)
+                        })
+                        .collect();
+                    while row.last().is_some_and(blank) {
                         row.pop();
                     }
                     row

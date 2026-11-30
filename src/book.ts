@@ -10,12 +10,13 @@ import { Debounced } from "./schedule";
 import { confirmDialog, fmtNum, showError, spawn } from "./ui";
 
 export async function loadStyles() {
-  if (app.stylesGen === app.bookGen) return;
-  const gen = app.bookGen;
+  // Formats are only ever added, so a new count means new formats (set here or in another window).
+  const key = `${app.bookGen}:${app.book.styles}`;
+  if (app.stylesKey === key) return;
   try {
     const st = await call<Styles>("get_styles");
-    if (gen !== app.bookGen) return;
-    app.stylesGen = gen;
+    if (key !== `${app.bookGen}:${app.book.styles}`) return;
+    app.stylesKey = key;
     grid.setStyles(st.styles, st.dxfs);
   } catch {
     /* the grid keeps the default look */
