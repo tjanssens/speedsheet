@@ -287,6 +287,8 @@ export interface AppInfo {
   osVersion: string;
   arch: string;
   feedbackConfigured: boolean;
+  /** The feedback dialog offers an optional GitHub login. */
+  githubLogin: boolean;
   updatesConfigured: boolean;
   repo: string;
 }

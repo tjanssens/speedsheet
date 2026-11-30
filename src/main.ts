@@ -13,7 +13,7 @@ import { confirmDiscard, openPath } from "./files";
 import { setupKeyboard } from "./keyboard";
 import { applyPeers, refreshPeers, remoteChange, sendPresence } from "./peers";
 import { after } from "./schedule";
-import { checkForUpdates } from "./updates";
+import { checkForUpdates, showVersion } from "./updates";
 import { escapeHtml, showError, spawn } from "./ui";
 import { exposeTestHooks } from "./test-hooks";
 
@@ -71,6 +71,7 @@ async function init() {
   await onBackendEvent<Peers>("peers", applyPeers);
   await refreshPeers();
   app.appInfo = (await native<AppInfo>("app_info").catch(() => undefined)) ?? null;
+  showVersion(app.appInfo);
   // Quietly, once the window is up: an update check must never slow down opening a file.
   after(4000, () => spawn(checkForUpdates(app.appInfo, false)));
   if (isTauri) await desktopIntegration();

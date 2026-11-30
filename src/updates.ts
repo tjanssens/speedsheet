@@ -1,7 +1,7 @@
 // Update check: quietly on startup, or on demand from the toolbar. Updates come from the
 // latest GitHub release and are verified with the updater signature before installing.
 import { isTauri, errorText, type AppInfo } from "./api";
-import { spawn } from "./ui";
+import { escapeHtml, spawn } from "./ui";
 import type { Update } from "@tauri-apps/plugin-updater";
 
 const banner = () => document.getElementById("update-banner")!;
@@ -19,6 +19,12 @@ function show(html: string, actions: { label: string; primary?: boolean; run: ()
   b.hidden = false;
 }
 
+/** The "Check for updates" button says which version is running. */
+export function showVersion(info: AppInfo | null) {
+  const button = document.querySelector<HTMLElement>('[data-cmd="updates"]');
+  if (button && info) button.title = `Check for updates (you have SpeedSheet ${info.version})`;
+}
+
 function hide() {
   banner().hidden = true;
 }
@@ -32,7 +38,7 @@ export async function checkForUpdates(info: AppInfo | null, manual: boolean) {
     if (manual) show(`This build (${info.version}) has no update channel. Download new versions from GitHub.`, [{ label: "OK", run: hide }]);
     return;
   }
-  if (manual) show("Checking for updates…");
+  if (manual) show(`Checking for updates… You have SpeedSheet ${info.version}.`);
   try {
     const { check } = await import("@tauri-apps/plugin-updater");
     const update = await check();
@@ -49,7 +55,7 @@ export async function checkForUpdates(info: AppInfo | null, manual: boolean) {
       },
     ]);
   } catch (e) {
-    if (manual) show(`Couldn't check for updates: ${errorText(e)}`, [{ label: "OK", run: hide }]);
+    if (manual) show(`Couldn't check for updates (you have ${info.version}): ${escapeHtml(errorText(e))}`, [{ label: "OK", run: hide }]);
   }
 }
 

@@ -1,12 +1,18 @@
-// Feedback dialog: sends text + app version + OS straight to a GitHub issue through the
-// feedback proxy. Without a proxy (or when it is unreachable) it opens a prefilled issue page.
+// Feedback dialog: sends text + app version + OS straight to a GitHub issue. Logged in with
+// GitHub (optional, see github-login.ts) it is filed under the user's own account; otherwise it
+// goes through the feedback proxy. Without either (or when sending fails) it opens a prefilled
+// issue page, so nothing is lost.
 import { native, isTauri, errorText, type AppInfo } from "./api";
-import { toast } from "./ui";
+import { AccountLine } from "./github-login";
+import { escapeHtml, spawn, toast } from "./ui";
 
 const backdrop = document.getElementById("modal-backdrop")!;
 const modal = document.getElementById("modal")!;
+const dialog = { account: null as AccountLine | null };
 
 function close() {
+  if (dialog.account) spawn(dialog.account.cancel());
+  dialog.account = null;
   backdrop.hidden = true;
   modal.innerHTML = "";
 }
@@ -44,6 +50,8 @@ export function openFeedback(info: AppInfo | null) {
   contact.className = "modal-field";
   contact.placeholder = "Your e-mail (optional, shown in the report)";
   contact.setAttribute("aria-label", "Contact (optional)");
+  const account = new AccountLine(!!info?.githubLogin, () => (contact.hidden = !!account.login));
+  dialog.account = account;
   const m = document.createElement("div");
   m.className = "meta";
   m.textContent = `Included automatically: ${meta}`;
@@ -64,24 +72,28 @@ export function openFeedback(info: AppInfo | null) {
     }
     send.disabled = true;
     send.textContent = "Sending…";
+    const login = account.login;
     try {
-      if (!info?.feedbackConfigured) throw new Error("no feedback service configured");
-      const res = await native<{ issueUrl: string; number: number }>("send_feedback", {
-        message,
-        contact: contact.value.trim() || null,
-      });
+      type Sent = { issueUrl: string; number: number };
+      const res = await (login
+        ? native<Sent>("send_feedback_github", { message })
+        : info?.feedbackConfigured
+          ? native<Sent>("send_feedback", { message, contact: contact.value.trim() || null })
+          : Promise.reject(new Error("no feedback service configured")));
       close();
-      toast(res?.number ? `Thanks! Your feedback was filed as issue #${res.number}.` : "Thanks! Your feedback was sent.", 5000);
+      const as = login ? ` under @${escapeHtml(login)}` : "";
+      toast(res?.number ? `Thanks! Your feedback was filed as issue #${res.number}${as}.` : "Thanks! Your feedback was sent.", 5000);
     } catch (e) {
+      if (login) await account.refresh().catch(console.error);
       // Fall back to GitHub's own form, prefilled, so nothing is lost.
       const extra = contact.value.trim() ? `\nContact: ${contact.value.trim()}` : "";
       await openUrl(issueUrl(repo, message, meta + extra)).catch(() => {});
       close();
-      toast(`Couldn't send directly (${errorText(e)}). GitHub opened with your feedback filled in; press "Create" there.`, 7000);
+      toast(`Couldn't send directly (${escapeHtml(errorText(e))}). GitHub opened with your feedback filled in; press "Create" there.`, 7000);
     }
   };
   actions.append(cancel, send);
-  modal.append(h, p, text, contact, m, actions);
+  modal.append(h, p, account.el, text, contact, m, actions);
   backdrop.hidden = false;
   text.addEventListener("keydown", (e) => {
     e.stopPropagation();
