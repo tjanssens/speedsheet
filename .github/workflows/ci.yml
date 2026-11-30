@@ -77,6 +77,8 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: App shell tests (GitHub login for feedback)
+        run: cargo test -p speedsheet --lib
 
   e2e:
     # Smoke test, UI fuzz (random use with invariants, new seed each run: a failure prints the seed

@@ -73,7 +73,7 @@ UI code is in `src/`, engine code in `crates/speedsheet-core/src/`, core tests i
 | Feature | How | Code | Tests | Engine commands |
 |---|---|---|---|---|
 | Same file in two windows, kept in sync, other window's cursor | open the file again, "Open here too" | `src/peers.ts`, `crates/speedsheet-core/src/shared.rs` | `shared.rs` | `find_open`, `set_presence`, `peers`, `close_view` |
-| Feedback button | toolbar `feedback` | `src/feedback.ts`, `feedback-worker/` | none | |
+| Feedback button; optional "Log in with GitHub" (device flow, token in the OS keychain) files it under the user's own account, otherwise the feedback proxy or a prefilled GitHub page | toolbar `feedback` | `src/feedback.ts`, `src/github-login.ts`, `src-tauri/src/github.rs`, `feedback-worker/` | `github.rs` (login, issue), `github-account.test.ts` | |
 | Updates | toolbar `updates`, quietly at start | `src/updates.ts` | none | |
 
 ## No test yet

@@ -5,11 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use serde::Serialize;
+use github::{ApiError, Created, DeviceCode, Endpoints};
+use serde::{Deserialize, Serialize};
 use speedsheet_core::shared::Hub;
 use tauri::{Emitter, Manager, State};
 
 pub mod api;
+pub mod github;
 
 pub struct AppState {
     /// Which document each window shows; windows on the same file share one document.
@@ -17,6 +19,18 @@ pub struct AppState {
     /// A file a window should open once its UI is ready, by window label.
     pending_open: Mutex<HashMap<String, String>>,
     next_window: AtomicUsize,
+    /// GitHub login for feedback, read from the OS keychain on first use.
+    github: Mutex<GithubState>,
+    /// Bumped to stop a login that is waiting for the user (cancel, log out, a new login).
+    login_gen: AtomicUsize,
+}
+
+#[derive(Default)]
+struct GithubState {
+    loaded: bool,
+    login: Option<GithubLogin>,
+    /// The code shown to the user while a login is under way.
+    pending: Option<DeviceCode>,
 }
 
 type Res<T> = Result<T, String>;
@@ -138,6 +152,8 @@ struct AppInfo {
     os_version: String,
     arch: String,
     feedback_configured: bool,
+    /// The feedback dialog offers "Log in with GitHub" (the build knows the GitHub App's client id).
+    github_login: bool,
     /// Release builds get an updater public key injected by CI; dev builds have none.
     updates_configured: bool,
     repo: String,
@@ -156,6 +172,7 @@ fn app_info_value(app: &tauri::AppHandle) -> AppInfo {
         os_version: tauri_plugin_os::version().to_string(),
         arch: tauri_plugin_os::arch().to_string(),
         feedback_configured: feedback_url().is_some(),
+        github_login: github::client_id().is_some(),
         updates_configured: app
             .config()
             .plugins
@@ -173,18 +190,11 @@ fn app_info(app: tauri::AppHandle) -> AppInfo {
     app_info_value(&app)
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FeedbackSent {
-    issue_url: String,
-    number: u64,
-}
-
 /// Send feedback to the feedback proxy, which files a GitHub issue. The proxy holds the GitHub
 /// token so it never ships inside the app. Fails when no proxy is configured; the UI then falls
 /// back to opening a prefilled GitHub issue page.
 #[tauri::command]
-async fn send_feedback(app: tauri::AppHandle, message: String, contact: Option<String>) -> Res<FeedbackSent> {
+async fn send_feedback(app: tauri::AppHandle, message: String, contact: Option<String>) -> Res<Created> {
     let url = feedback_url().ok_or("feedback service not configured")?;
     let ai = app_info_value(&app);
     let payload = serde_json::json!({
@@ -203,13 +213,143 @@ async fn send_feedback(app: tauri::AppHandle, message: String, contact: Option<S
             .body_mut()
             .read_json()
             .map_err(err)?;
-        Ok(FeedbackSent {
+        Ok(Created {
             issue_url: resp["url"].as_str().unwrap_or_default().to_string(),
             number: resp["number"].as_u64().unwrap_or_default(),
         })
     })
     .await
     .map_err(err)?
+}
+
+/// The GitHub login kept in the OS keychain (Keychain, Credential Manager, Secret Service).
+#[derive(Clone, Serialize, Deserialize)]
+struct GithubLogin {
+    token: String,
+    login: String,
+}
+
+fn keychain() -> Res<keyring::Entry> {
+    keyring::Entry::new("SpeedSheet", "github-feedback").map_err(err)
+}
+
+fn current_login(state: &AppState) -> Res<Option<GithubLogin>> {
+    let mut gh = state.github.lock().map_err(err)?;
+    if !gh.loaded {
+        gh.login = keychain().ok().and_then(|k| k.get_password().ok()).and_then(|s| serde_json::from_str(&s).ok());
+        gh.loaded = true;
+    }
+    Ok(gh.login.clone())
+}
+
+fn forget_login(state: &AppState) -> Res<()> {
+    state.login_gen.fetch_add(1, Ordering::Relaxed);
+    let mut gh = state.github.lock().map_err(err)?;
+    gh.login = None;
+    gh.loaded = true;
+    gh.pending = None;
+    if let Ok(k) = keychain() {
+        let _ = k.delete_credential();
+    }
+    Ok(())
+}
+
+/// Run blocking work (network, keychain) off the UI thread.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Res<T> + Send + 'static) -> Res<T> {
+    tauri::async_runtime::spawn_blocking(work).await.map_err(err)?
+}
+
+/// The GitHub login name feedback is sent as, if the user logged in.
+#[tauri::command]
+async fn github_status(app: tauri::AppHandle) -> Res<Option<String>> {
+    blocking(move || Ok(current_login(&app.state::<AppState>())?.map(|l| l.login))).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LoginCode {
+    user_code: String,
+    verification_uri: String,
+    expires_in: u64,
+}
+
+/// Start logging in: returns the code the user types on GitHub. `github_login_finish` waits for it.
+#[tauri::command]
+async fn github_login_start(app: tauri::AppHandle) -> Res<LoginCode> {
+    let client_id = github::client_id().ok_or("GitHub login is not set up in this build")?;
+    blocking(move || {
+        let code = github::start(&Endpoints::github(), client_id)?;
+        let state = app.state::<AppState>();
+        state.login_gen.fetch_add(1, Ordering::Relaxed);
+        state.github.lock().map_err(err)?.pending = Some(code.clone());
+        Ok(LoginCode { user_code: code.user_code, verification_uri: code.verification_uri, expires_in: code.expires_in })
+    })
+    .await
+}
+
+/// Wait until the user approved the code on GitHub, then keep the token in the OS keychain.
+/// Returns the GitHub login name.
+#[tauri::command]
+async fn github_login_finish(app: tauri::AppHandle) -> Res<String> {
+    let client_id = github::client_id().ok_or("GitHub login is not set up in this build")?;
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let code = state.github.lock().map_err(err)?.pending.take().ok_or("start the login first")?;
+        let gen = state.login_gen.load(Ordering::Relaxed);
+        let ep = Endpoints::github();
+        let cancelled = || state.login_gen.load(Ordering::Relaxed) != gen;
+        let token = github::wait_for_token(&ep, client_id, &code, &cancelled, &std::thread::sleep)?;
+        let name = github::user_login(&ep, &token).map_err(err)?;
+        let login = GithubLogin { token, login: name.clone() };
+        // Without a reachable keychain (Linux without a secret service) the login lasts until the
+        // app closes.
+        if let Err(e) = serde_json::to_string(&login).map_err(err).and_then(|s| keychain()?.set_password(&s).map_err(err)) {
+            eprintln!("could not keep the GitHub login in the keychain: {e}");
+        }
+        let mut gh = state.github.lock().map_err(err)?;
+        gh.login = Some(login);
+        gh.loaded = true;
+        Ok(name)
+    })
+    .await
+}
+
+/// Stop a login that is waiting for the user.
+#[tauri::command]
+fn github_login_cancel(state: State<'_, AppState>) {
+    state.login_gen.fetch_add(1, Ordering::Relaxed);
+}
+
+#[tauri::command]
+async fn github_logout(app: tauri::AppHandle) -> Res<()> {
+    blocking(move || forget_login(&app.state::<AppState>())).await
+}
+
+/// File feedback as an issue under the logged-in user's GitHub account. A token that GitHub
+/// refuses is forgotten, so the dialog offers the login again.
+#[tauri::command]
+async fn send_feedback_github(app: tauri::AppHandle, message: String) -> Res<Created> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let login = current_login(&state)?.ok_or("not logged in to GitHub")?;
+        let ai = app_info_value(&app);
+        let (title, body) = github::issue_text(&github::Report {
+            message: &message,
+            version: &ai.version,
+            os: &ai.os,
+            os_version: &ai.os_version,
+            arch: &ai.arch,
+        });
+        match github::create_issue(&Endpoints::github(), REPO, &login.token, &title, &body) {
+            Ok(created) => Ok(created),
+            Err(ApiError::Unauthorized) => {
+                forget_login(&state)?;
+                Err(ApiError::Unauthorized.to_string())
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    })
+    .await
 }
 
 /// A file this window should open: passed on the command line or via "Open with" before the
@@ -235,7 +375,13 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .manage(AppState { hub: Mutex::new(Hub::new()), pending_open: Mutex::new(pending), next_window: AtomicUsize::new(2) })
+        .manage(AppState {
+            hub: Mutex::new(Hub::new()),
+            pending_open: Mutex::new(pending),
+            next_window: AtomicUsize::new(2),
+            github: Mutex::new(GithubState::default()),
+            login_gen: AtomicUsize::new(0),
+        })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 let state = window.state::<AppState>();
@@ -252,6 +398,12 @@ pub fn run() {
             print_page,
             app_info,
             send_feedback,
+            github_status,
+            github_login_start,
+            github_login_finish,
+            github_login_cancel,
+            github_logout,
+            send_feedback_github,
             take_pending_open,
             focus_window,
             new_window
