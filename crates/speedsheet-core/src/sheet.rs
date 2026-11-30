@@ -20,6 +20,8 @@ pub enum Cell {
     Empty,
     Value(Value),
     Formula(Box<FormulaCell>),
+    /// Text with parts in other fonts.
+    Rich(Arc<crate::rich::RichText>),
 }
 
 impl Cell {
@@ -29,6 +31,7 @@ impl Cell {
             Cell::Empty => &EMPTY,
             Cell::Value(v) => v,
             Cell::Formula(f) => &f.value,
+            Cell::Rich(r) => &r.value,
         }
     }
 
@@ -37,6 +40,7 @@ impl Cell {
             Cell::Empty => true,
             Cell::Value(v) => v.is_empty(),
             Cell::Formula(_) => false,
+            Cell::Rich(r) => r.value.is_empty(),
         }
     }
 
@@ -65,6 +69,7 @@ impl Cell {
                     None => s,
                 }
             }
+            Cell::Rich(r) => Cell::Value(r.value.clone()).input_text(),
             Cell::Value(Value::Text(t)) => {
                 // Protect text that would otherwise be parsed as a number/formula.
                 if crate::input::would_parse_as_non_text(t) {
@@ -105,6 +110,12 @@ pub struct Sheet {
     pub names: Vec<crate::workbook::DefinedName>,
     /// VBA code name of the sheet in an .xlsm file (`Sheet1`), which macros refer to.
     pub codename: Option<String>,
+    /// How the sheet prints.
+    pub page: crate::page::PageSetup,
+    /// Color of the sheet's tab (0xRRGGBB).
+    pub tab_color: Option<u32>,
+    /// Form-control check boxes floating over the cells.
+    pub checkboxes: Vec<crate::controls::Checkbox>,
     cols_cache: usize,
 }
 

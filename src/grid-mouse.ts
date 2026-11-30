@@ -2,6 +2,7 @@
 // the fill handle, picking references while typing a formula, and scrolling while dragging.
 import { fillTarget, type Pos, type Rect } from "./cells";
 import type { Grid } from "./grid";
+import { checkboxAt } from "./grid-controls";
 import { HH } from "./grid-paint";
 import { FrameTask } from "./schedule";
 
@@ -42,6 +43,16 @@ export class GridMouse {
       return;
     }
     this.g.scroller.focus({ preventScroll: true });
+    if (h.area === "cell") {
+      // A click on a check box (or its label) ticks it, like in Excel; the selection stays.
+      const r = this.g.scroller.getBoundingClientRect();
+      const box = checkboxAt(this.g, e.clientX - r.left, e.clientY - r.top);
+      if (box) {
+        e.preventDefault();
+        this.g.onCheckbox(box.index);
+        return;
+      }
+    }
     if (h.area === "fill") {
       const s = this.g.selection;
       this.fillDrag = { src: s, dst: { ...s } };
@@ -147,7 +158,7 @@ export class GridMouse {
             ? "col-resize"
             : h.area === "row" && h.resize !== null
               ? "row-resize"
-              : (h.area === "col" || h.area === "cell") && h.filterBtn
+              : ((h.area === "col" || h.area === "cell") && h.filterBtn) || (h.area === "cell" && checkboxAt(this.g, x, y))
                 ? "pointer"
                 : h.area === "fill"
                   ? "crosshair"

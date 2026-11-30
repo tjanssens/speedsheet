@@ -135,7 +135,8 @@ fn content_type_of(xml: &str, part: &str) -> Option<String> {
 }
 
 /// Open + save `name` under another name (Save As, which is allowed even with losses).
-/// Returns what disappeared and what SpeedSheet warned about when it opened the file.
+/// Returns what disappeared (less what is kept in another form, see `KEPT_AS`) and what
+/// SpeedSheet warned about when it opened the file.
 fn lost_on_save(name: &str) -> (BTreeSet<String>, Vec<String>) {
     let src = corpus(name);
     let dir = tempfile::tempdir().unwrap();
@@ -148,8 +149,18 @@ fn lost_on_save(name: &str) -> (BTreeSet<String>, Vec<String>) {
     }
     let before = inventory(&src);
     let after = inventory(&out);
-    (before.difference(&after).cloned().collect(), warned)
+    let kept_as = |item: &String| KEPT_AS.iter().any(|(pat, form)| item.contains(pat) && after.iter().any(|a| a.contains(form)));
+    (before.difference(&after).filter(|item| !kept_as(item)).cloned().collect(), warned)
 }
+
+/// Parts a feature is written to twice, of which SpeedSheet writes one form: (a piece of the lost
+/// item, a piece of an item the saved file must have instead). A form-control check box is kept
+/// as its VML shape (the form Excel and LibreOffice read); the DrawingML twin Excel 2010+ adds
+/// (`xl/ctrlProps/` and the sheet's `<mc:AlternateContent>` holding `<controls>`) is not written.
+const KEPT_AS: &[(&str, &str)] = &[
+    ("part xl/ctrlProps/", "part xl/drawings/vmlDrawing"),
+    ("xl/worksheets/sheetN.xml <AlternateContent>", "part xl/drawings/vmlDrawing"),
+];
 
 /// Which warning (any of them) covers a lost item, by a piece of its inventory line.
 /// `None` means: covered when there is any warning at all (e.g. the relationships file that only
@@ -194,29 +205,27 @@ fn check_fidelity(name: &str, known_silent: &[&str]) {
 
 #[test]
 fn save_keeps_or_warns_named_ranges_validation_links_notes_charts() {
-    check_fidelity("features.xlsx", &[PAGE_SETUP, &[SHEET_PROPERTIES, WORKBOOK_EXTENSIONS]].concat());
+    check_fidelity("features.xlsx", &[WORKBOOK_EXTENSIONS]);
 }
 
 #[test]
 fn save_keeps_or_warns_macros() {
-    check_fidelity("macros.xlsm", &[PAGE_SETUP, &[CUSTOM_PROPERTIES]].concat());
+    check_fidelity("macros.xlsm", &[]);
 }
 
 #[test]
 fn save_keeps_or_warns_formula_file() {
-    check_fidelity("formulas.xlsx", &[PAGE_SETUP, &[SHEET_PROPERTIES, CUSTOM_PROPERTIES, WORKBOOK_EXTENSIONS]].concat());
+    check_fidelity("formulas.xlsx", &[DEFAULT_PRINT_OPTIONS, SHEET_PROPERTIES, CUSTOM_PROPERTIES, WORKBOOK_EXTENSIONS]);
 }
 
 // Found gaps (2026-11-28): saving drops these without a warning. Fix by keeping them or by
 // adding them to `Workbook::losses` (and to WARNED_AS above), then delete the line.
-const PAGE_SETUP: &[&str] = &[
-    // Orientation, paper size, fit to page; print gridlines and centering.
-    "xl/worksheets/sheetN.xml <pageSetup>",
-    "xl/worksheets/sheetN.xml <printOptions>",
-];
-/// Tab color and fit-to-page flag.
+/// LibreOffice writes `<printOptions>` with every option off; SpeedSheet writes none then.
+const DEFAULT_PRINT_OPTIONS: &str = "xl/worksheets/sheetN.xml <printOptions>";
+/// `<sheetPr>` with only default values (no tab color, no fit to page), as LibreOffice writes it.
 const SHEET_PROPERTIES: &str = "xl/worksheets/sheetN.xml <sheetPr>";
-/// Custom document properties (used for e.g. sensitivity labels).
+/// Custom document properties: kept since 2026-11-30, but this LibreOffice file has an empty
+/// `docProps/custom.xml` (no properties), and an empty part is not written again.
 const CUSTOM_PROPERTIES: &str = "part docProps/custom.xml";
 /// Workbook extensions; in these LibreOffice files only its own calculation settings.
 const WORKBOOK_EXTENSIONS: &str = "xl/workbook.xml <extLst>";

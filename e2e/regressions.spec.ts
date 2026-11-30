@@ -142,3 +142,62 @@ test("the toolbar changes the fill and text color of the selected cells", async 
   await settled();
   expect((await styleOf(row, col)).fill).toBeUndefined();
 });
+
+// A DPIA questionnaire from Tom (2026-11-30): its "Ja / Nee" check boxes did not show, the bold
+// words inside the questions were plain, and rows Excel had fitted to wrapped text were one line
+// high, which cut the text off.
+test("a questionnaire shows its check boxes, ticks them with a click and undoes that", async ({ page }) => {
+  mkdirSync("target/e2e", { recursive: true });
+  const file = resolve("target/e2e/regressions-form.xlsx");
+  copyFileSync("testdata/form-checkboxes.xlsx", file);
+  page.on("dialog", (d) => void (d.type() === "prompt" ? d.accept(file) : d.dismiss()));
+  await page.goto("/");
+  await page.waitForFunction(() => "__speedsheet" in window);
+  const scroller = page.locator("#scroller");
+  const nameBox = page.locator("#name-box");
+  await scroller.focus();
+  await page.keyboard.press("Control+o");
+  await expect(page.locator("#tabs")).toContainText("Vragenlijst");
+
+  type Box = { index: number; label: string; state: number; x: number; y: number; w: number; h: number };
+  type Hooks = {
+    __speedsheet: {
+      state(): { callsInFlight: number; pendingDraw: boolean; checkboxes: Box[] };
+      call(cmd: string, a: object): Promise<unknown>;
+    };
+  };
+  const boxes = async () => {
+    await page.waitForFunction(() => {
+      const st = (window as unknown as Hooks).__speedsheet.state();
+      return st.callsInFlight === 0 && !st.pendingDraw;
+    });
+    return page.evaluate(() => (window as unknown as Hooks).__speedsheet.state().checkboxes);
+  };
+  await expect.poll(async () => (await boxes()).map((b) => `${b.label}${b.state}`).join(" ")).toBe("Ja1 Nee0 Ja0 Nee0 Ja1 Nee0 Ja0 Nee0");
+
+  // Click "Nee" of the first question: it ticks, and the selection stays on A1.
+  const canvas = await scroller.boundingBox();
+  const nee = (await boxes())[1];
+  await page.mouse.click(canvas!.x + nee.x + 6, canvas!.y + nee.y + nee.h / 2);
+  await expect.poll(async () => (await boxes())[1].state).toBe(1);
+  await expect(nameBox).toHaveValue("A1");
+  await page.keyboard.press("Control+z");
+  await expect.poll(async () => (await boxes())[1].state).toBe(0);
+
+  // The linked box (question 3) follows its cell F2.
+  await nameBox.fill("F2");
+  await nameBox.press("Enter");
+  await page.keyboard.type("FALSE");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await boxes())[4].state).toBe(0);
+
+  // Rich text reaches the grid, and the 60px rows from the file are kept.
+  const block = (await page.evaluate(
+    () => (window as unknown as Hooks).__speedsheet.call("get_cells", { sheet: 0, r0: 1, c0: 1, r1: 1, c1: 1 }),
+  )) as { rich?: [number, { runs: { text: string; font?: { bold?: boolean } }[] }][] };
+  expect(block.rich?.[0][1].runs[0]).toEqual({ text: "Doel: ", font: { bold: true, fontName: "Calibri", fontSize: 11 } });
+  const layout = (await page.evaluate(() => (window as unknown as Hooks).__speedsheet.call("get_layout", { sheet: 0 }))) as {
+    rowHeights: [number, number, number][];
+  };
+  expect(layout.rowHeights).toContainEqual([1, 4, 60]);
+});

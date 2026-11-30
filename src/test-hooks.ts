@@ -2,6 +2,7 @@
 // behind the canvas, which a test cannot see in the DOM. Only in the browser dev build.
 import { call, callsDebug, callsInFlight, isTauri } from "./api";
 import { app, curSheet, dom, grid } from "./app";
+import { checkboxRect } from "./grid-controls";
 
 export interface UiState {
   sheet: number;
@@ -25,6 +26,8 @@ export interface UiState {
   calls: { pending: Record<string, number>; lastError: string };
   /** id (or tag) of the focused element. */
   focus: string;
+  /** Check boxes of the sheet: where they are on the canvas and their state. */
+  checkboxes: { index: number; label: string; state: number; x: number; y: number; w: number; h: number }[];
 }
 
 export function uiState(): UiState {
@@ -48,6 +51,7 @@ export function uiState(): UiState {
     callsInFlight: callsInFlight(),
     calls: callsDebug(),
     focus: document.activeElement?.id || document.activeElement?.tagName || "",
+    checkboxes: grid.checkboxes.map((b) => ({ index: b.index, label: b.label, state: b.state, ...checkboxRect(grid, b, grid.topPx()) })),
   };
 }
 
