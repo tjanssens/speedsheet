@@ -367,7 +367,7 @@ fn xlsm_without_macros_is_never_written() {
 }
 
 #[test]
-fn hidden_sheets_and_rich_text_are_reported() {
+fn hidden_sheets_are_reported_and_rich_text_is_kept() {
     use rust_xlsxwriter::{Format, Workbook as X};
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("t.xlsx");
@@ -378,7 +378,8 @@ fn hidden_sheets_and_rich_text_are_reported() {
     x.add_worksheet().protect();
     x.save(&p).unwrap();
     let wb = speedsheet_core::io::open(&p).unwrap();
-    assert_eq!(wb.losses, ["Hidden sheets (they will show)", "Sheet protection", "Text formatting within cells (rich text)"]);
+    assert_eq!(wb.losses, ["Hidden sheets (they will show)", "Sheet protection"]);
+    assert!(matches!(wb.sheets[0].cell(0, 0), speedsheet_core::Cell::Rich(r) if r.text() == "bold plain"));
     // A plain file has nothing to lose.
     let q = dir.path().join("plain.xlsx");
     let mut plain = wb_with(&[&["1", "=A1*2"]]);

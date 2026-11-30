@@ -73,3 +73,24 @@ for (const scheme of ["light", "dark"] as const) {
     await shot("4-filter-buttons");
   });
 }
+
+// A questionnaire with check boxes, rich text, tall wrapped rows and a colored tab
+// (testdata/form-checkboxes.xlsx, from examples/gen_form.rs).
+for (const scheme of ["light", "dark"] as const) {
+  test(`form in ${scheme} mode`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize({ width: 1280, height: 720 });
+    mkdirSync("target/e2e", { recursive: true });
+    const file = resolve(`target/e2e/screens-form-${scheme}.xlsx`);
+    copyFileSync("testdata/form-checkboxes.xlsx", file);
+    page.on("dialog", (d) => void (d.type() === "prompt" ? d.accept(file) : d.dismiss()));
+    await page.goto("/");
+    await page.waitForFunction(() => "__speedsheet" in window);
+    await page.locator("#scroller").focus();
+    await page.keyboard.press("Control+o");
+    await expect(page.locator("#tabs")).toContainText("Vragenlijst");
+    mkdirSync(OUT, { recursive: true });
+    await settle(page);
+    await page.screenshot({ path: `${OUT}/${scheme}-6-form.png` });
+  });
+}

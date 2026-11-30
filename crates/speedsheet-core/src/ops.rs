@@ -24,6 +24,9 @@ pub struct Block {
     /// Row-major conditional format: 0 none, else dxf index + 1. Omitted when the sheet has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cf: Option<Vec<u16>>,
+    /// Cells with rich text: (row-major index, runs).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rich: Vec<(u32, std::sync::Arc<crate::rich::RichText>)>,
 }
 
 /// Display text of a value in a given style.
@@ -37,8 +40,15 @@ pub fn display_styled(v: &Value, style: Option<&CellStyle>) -> String {
 pub fn block(wb: &Workbook, sheet: usize, vr0: usize, vr1: usize, c0: usize, c1: usize) -> Block {
     let sh = &wb.sheets[sheet];
     let cols = c1.saturating_sub(c0) + 1;
-    let mut out =
-        Block { rows: Vec::new(), cols: cols as u32, text: Vec::new(), kinds: Vec::new(), styles: Vec::new(), cf: None };
+    let mut out = Block {
+        rows: Vec::new(),
+        cols: cols as u32,
+        text: Vec::new(),
+        kinds: Vec::new(),
+        styles: Vec::new(),
+        cf: None,
+        rich: Vec::new(),
+    };
     let rules = CompiledCf::new(wb, sheet, vr0, vr1, c0, c1);
     let mut cf = Vec::new();
     let (nrows, _) = sh.extent();
@@ -52,6 +62,9 @@ pub fn block(wb: &Workbook, sheet: usize, vr0: usize, vr1: usize, c0: usize, c1:
             let cell = row.and_then(|x| x.get(c)).unwrap_or(&Cell::Empty);
             let sid = srow.and_then(|x| x.get(c)).copied().unwrap_or(0);
             let v = cell.value();
+            if let Cell::Rich(rt) = cell {
+                out.rich.push((out.text.len() as u32, rt.clone()));
+            }
             out.text.push(display_styled(v, wb.styles.get(sid as usize)));
             out.kinds.push(v.kind() | if matches!(cell, Cell::Formula(_)) { 8 } else { 0 });
             out.styles.push(sid);

@@ -107,6 +107,8 @@ export interface SheetInfo {
   filter: Filter | null;
   header: boolean;
   colWidths: (number | null)[];
+  /** Color of the sheet tab (0xRRGGBB). */
+  tabColor: number | null;
 }
 
 export interface BookInfo {
@@ -135,6 +137,42 @@ export interface Block {
   styles: number[];
   /** Conditional format per cell: 0 none, else dxf index + 1. */
   cf?: number[];
+  /** Cells with rich text: [row-major index, runs]. */
+  rich?: [number, { runs: TextRun[] }][];
+}
+
+/** The font of a run of rich text; a run without one has the cell's font. */
+export interface RunFont {
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  superscript?: boolean;
+  subscript?: boolean;
+  fontName?: string;
+  fontSize?: number;
+  color?: number;
+}
+
+export interface TextRun {
+  text: string;
+  font?: RunFont;
+}
+
+/** A form-control check box over the cells: corners as (view row, col) plus pixel offsets. */
+export interface Checkbox {
+  index: number;
+  r0: number;
+  c0: number;
+  dx0: number;
+  dy0: number;
+  r1: number;
+  c1: number;
+  dx1: number;
+  dy1: number;
+  label: string;
+  /** 0 unchecked, 1 checked, 2 mixed. */
+  state: number;
 }
 
 export type LineStyle =
@@ -186,6 +224,7 @@ export interface Layout {
   freeze: [number, number] | null;
   autofilter: { row: number; dataRow: number; c0: number; c1: number } | null;
   hideGrid: boolean;
+  checkboxes: Checkbox[];
 }
 
 export interface Presence {

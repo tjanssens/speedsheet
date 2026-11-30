@@ -192,6 +192,7 @@ export function setupCommands() {
   };
   grid.onFill = (src, dst) => spawn(fill(src, dst), "Can't fill");
   grid.onFillAuto = (src) => spawn(fillAuto(src), "Can't fill");
+  grid.onCheckbox = (index) => spawn(toggleCheckbox(index), "Can't change the check box");
   grid.onContextMenu = (x, y) => {
     openMenu(x, y, [
       { label: "Cut", hint: isMac ? "⌘X" : "Ctrl+X", action: () => spawn(copy(true), "Cut failed") },
@@ -216,6 +217,11 @@ async function fill(src: Rect, dst: Rect) {
   const res = await call<EditResult>("fill", { sheet: app.sheet, src, dst });
   afterEdit(res, false);
   grid.select({ row: dst.r0, col: dst.c0 }, false, { row: dst.r1, col: dst.c1 });
+}
+
+async function toggleCheckbox(index: number) {
+  await commitEdit(0, 0);
+  afterEdit(await call<EditResult>("toggle_checkbox", { sheet: app.sheet, index }), false);
 }
 
 async function fillAuto(src: Rect) {

@@ -199,12 +199,24 @@ fn apply_layout(wb: &mut Workbook, palette: Vec<CellStyle>, mut layout: BookLayo
         wb.styles = palette;
     }
     wb.dxfs = std::mem::take(&mut layout.dxfs);
+    wb.props = std::mem::take(&mut layout.props);
     let mut losses = std::mem::take(&mut layout.losses);
     let n = wb.styles.len();
     for sh in wb.sheets.iter_mut() {
         let Some(l) = layout.sheets.remove(&sh.name) else { continue };
         losses.extend(l.losses.iter());
         sh.codename = l.codename;
+        (sh.page, sh.tab_color) = l.page.finish();
+        sh.checkboxes = l.checkboxes;
+        for (r, c, rt) in l.rich {
+            // Only where the text is the one calamine read (it also decodes `_x000D_` escapes).
+            match sh.cell_mut(r as usize, c as usize) {
+                Some(cell @ Cell::Value(_)) if cell.value() == &rt.value => *cell = Cell::Rich(rt),
+                _ => {
+                    losses.insert("Text formatting within cells (rich text)");
+                }
+            }
+        }
         for (r, c, s) in l.styles {
             if (s as usize) < n && (r as usize) < crate::MAX_ROWS && (c as usize) < crate::MAX_COLS {
                 sh.set_style_id(r as usize, c as usize, s);
@@ -513,6 +525,9 @@ fn write_xlsx(wb: &Workbook, tmp: &Path, macros: bool) -> Result<()> {
             add_vba(&mut x, vba, tmp)?;
         }
     }
+    if wb.props != crate::docprops::DocProps::default() {
+        x.set_properties(&wb.props.to_xlsx());
+    }
     // One Format per style in use; dates without a number format get a readable one.
     let formats: Vec<Format> = wb.styles.iter().map(|s| s.to_xlsx()).collect();
     let date_fmts: Vec<(Format, Format)> = wb
@@ -531,6 +546,19 @@ fn write_xlsx(wb: &Workbook, tmp: &Path, macros: bool) -> Result<()> {
     let mut used = Vec::new();
     // Defined names, with sheet-local ones under the sheet's name as written.
     let mut defined: Vec<(String, &str)> = wb.names.iter().map(|n| (n.name.clone(), n.formula.as_str())).collect();
+    // Check boxes go into the package after rust_xlsxwriter wrote it: (sheet number, VML).
+    let mut vml: Vec<(usize, String)> = Vec::new();
+    let mut next_block = 1usize;
+    for (si, sh) in wb.sheets.iter().enumerate() {
+        if !sh.checkboxes.is_empty() {
+            let boxes: Vec<_> = sh.checkboxes.iter().enumerate().map(|(i, b)| (b.clone(), wb.checkbox_state(si, i))).collect();
+            let n_blocks = (boxes.len() + 1).div_ceil(1024);
+            let blocks: Vec<usize> = (next_block..next_block + n_blocks).collect();
+            let (x_px, y_px) = pixel_positions(sh);
+            vml.push((si + 1, crate::controls::write_vml(&boxes, &blocks, next_block * 1024 + 1, &x_px, &y_px)));
+            next_block += n_blocks;
+        }
+    }
     for sh in &wb.sheets {
         let ws = x.add_worksheet_with_low_memory().map_err(werr)?;
         let written = safe_sheet_name(&sh.name, &mut used);
@@ -565,6 +593,10 @@ fn write_xlsx(wb: &Workbook, tmp: &Path, macros: bool) -> Result<()> {
         }
         if sh.hide_grid {
             ws.set_screen_gridlines(false);
+        }
+        sh.page.write(ws);
+        if let Some(c) = sh.tab_color {
+            ws.set_tab_color(rust_xlsxwriter::Color::RGB(c));
         }
         if let Some(a) = sh.autofilter {
             ws.autofilter(a.r0, a.c0 as u16, a.r1, a.c1 as u16).map_err(werr)?;
@@ -641,6 +673,29 @@ fn write_xlsx(wb: &Workbook, tmp: &Path, macros: bool) -> Result<()> {
                             ws.write_formula_with_format(ri, c, formula, fmt.unwrap_or(&default_fmt)).map_err(werr)?;
                         }
                     },
+                    Cell::Rich(rt) => {
+                        let style = wb.styles.get(sid);
+                        // A first run without a font of its own is written without one (rust_xlsxwriter
+                        // can only do that for the first), later ones get the cell's font.
+                        let fonts: Vec<Format> = rt
+                            .runs
+                            .iter()
+                            .enumerate()
+                            .map(|(i, r)| crate::rich::run_format(r.font.as_ref(), if i == 0 { None } else { style }))
+                            .collect();
+                        let parts: Vec<(&Format, &str)> = fonts
+                            .iter()
+                            .zip(&rt.runs)
+                            .filter(|(_, r)| !r.text.is_empty())
+                            .map(|(f, r)| (f, r.text.as_str()))
+                            .collect();
+                        let cell_fmt = fmt.unwrap_or(&default_fmt);
+                        if parts.is_empty() {
+                            ws.write_string_with_format(ri, c, rt.text(), cell_fmt).map_err(werr)?;
+                        } else {
+                            ws.write_rich_string_with_format(ri, c, &parts, cell_fmt).map_err(werr)?;
+                        }
+                    }
                     Cell::Formula(f) => {
                         let result = match &f.value {
                             Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
@@ -671,8 +726,23 @@ fn write_xlsx(wb: &Workbook, tmp: &Path, macros: bool) -> Result<()> {
             x.define_name(name, &format!("={formula}")).map_err(werr)?;
         }
     }
-    x.save(tmp).map_err(werr)?;
+    if vml.is_empty() {
+        x.save(tmp).map_err(werr)?;
+    } else {
+        let package = x.save_to_buffer().map_err(werr)?;
+        std::fs::write(tmp, crate::controls::add_vml_drawings(&package, &vml)?)?;
+    }
     Ok(())
+}
+
+/// Pixel position of the left edge of a column and the top edge of a row of a sheet, for the
+/// controls' drawing.
+fn pixel_positions(sh: &Sheet) -> (impl Fn(u32) -> f32 + '_, impl Fn(u32) -> f32 + '_) {
+    let col_w = sh.default_col_width.unwrap_or(64.0);
+    let row_h = sh.default_row_height.unwrap_or(20.0);
+    let x = move |c: u32| (0..c as usize).map(|i| sh.col_widths.get(i).copied().flatten().unwrap_or(col_w)).sum::<f32>();
+    let y = move |r: u32| (0..r as usize).map(|i| sh.row_height(i).unwrap_or(row_h)).sum::<f32>();
+    (x, y)
 }
 
 fn write_cond_formats(

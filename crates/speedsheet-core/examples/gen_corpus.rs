@@ -10,7 +10,9 @@
 
 use std::path::{Path, PathBuf};
 
-use rust_xlsxwriter::{Chart, ChartType, Color, DataValidation, DocProperties, Formula, Image, Note, Workbook, XlsxError};
+use rust_xlsxwriter::{
+    Chart, ChartType, Color, DataValidation, DocProperties, Format, Formula, Image, Note, Workbook, XlsxError,
+};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "testdata/corpus".into()));
@@ -27,7 +29,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Everything around the cells that a save must keep.
-fn features(path: &Path, vba: Option<&Path>) -> Result<(), XlsxError> {
+/// A form-control check box as Excel writes it in a sheet's VML drawing.
+const FORM_VML: &str = r##"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">
+ <o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="2"/></o:shapelayout>
+ <v:shapetype id="_x0000_t201" coordsize="21600,21600" o:spt="201" path="m,l,21600r21600,l21600,xe">
+  <v:stroke joinstyle="miter"/><v:path shadowok="f" o:extrusionok="f" strokeok="f" fillok="f" o:connecttype="rect"/><o:lock v:ext="edit" shapetype="t"/>
+ </v:shapetype>
+ <v:shape id="_x0000_s2049" type="#_x0000_t201" style='position:absolute;margin-left:60pt;margin-top:16pt;width:60pt;height:14pt;z-index:1' filled="f" stroked="f" o:insetmode="auto">
+  <v:textbox style='mso-direction-alt:auto' o:singleclick="f"><div style='text-align:left'><font face="Tahoma" size="160" color="#000000">Done</font></div></v:textbox>
+  <x:ClientData ObjectType="Checkbox"><x:Anchor>1, 4, 1, 2, 2, 4, 1, 18</x:Anchor><x:AutoFill>False</x:AutoFill><x:AutoLine>False</x:AutoLine><x:TextVAlign>Center</x:TextVAlign><x:Checked>1</x:Checked><x:FmlaLink>$C$2</x:FmlaLink><x:NoThreeD/></x:ClientData>
+ </v:shape>
+</xml>"##;
+
+fn features(path: &Path, vba: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
     let mut wb = Workbook::new();
     let ws = wb.add_worksheet().set_name("Data")?;
     ws.write(0, 0, "Rate")?;
@@ -51,12 +65,23 @@ fn features(path: &Path, vba: Option<&Path>) -> Result<(), XlsxError> {
     ws.set_landscape().set_paper_size(9).set_print_fit_to_pages(1, 0).set_print_gridlines(true);
     ws.set_tab_color(Color::Red);
     ws.set_header("&CSpeedSheet test");
+    // A form: rich text in a cell and a check box linked to C2.
+    let ws = wb.add_worksheet().set_name("Form")?;
+    ws.write_rich_string(
+        0,
+        0,
+        &[(&Format::new().set_bold(), "Note: "), (&Format::new().set_font_color(Color::Red), "check the box")],
+    )?;
+    ws.write(1, 0, "Done?")?;
+    ws.write(1, 2, true)?;
     wb.define_name("Rate", "=Data!$B$1")?;
     wb.set_properties(&DocProperties::new().set_title("Corpus").set_custom_property("Classification", "Internal"));
     if let Some(vba) = vba {
         wb.add_vba_project(vba)?;
     }
-    wb.save(path)
+    let package = wb.save_to_buffer()?;
+    std::fs::write(path, speedsheet_core::controls::add_vml_drawings(&package, &[(2, FORM_VML.to_string())])?)?;
+    Ok(())
 }
 
 /// Formulas the engine supports, for comparing its results with another engine's.

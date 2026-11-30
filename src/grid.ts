@@ -1,6 +1,6 @@
 // Canvas-rendered, virtualized grid. Only the visible cells are ever drawn or fetched, in blocks,
 // so a sheet with a million rows scrolls as smoothly as one with ten.
-import { call, type Block, type CellStyle, type Layout, type Area } from "./api";
+import { call, type Block, type CellStyle, type Checkbox, type Layout, type Area, type TextRun } from "./api";
 import { advanceWithin, MAX_COLS, MAX_ROWS, rectOf, type Pos, type Rect } from "./cells";
 import { luminance, parseColor } from "./color";
 import { GridMouse } from "./grid-mouse";
@@ -18,6 +18,8 @@ const APP_ROW_H = 22;
 interface CacheEntry {
   gen: number;
   block?: Block;
+  /** Rich text runs by row-major index in the block. */
+  rich?: Map<number, TextRun[]>;
   pending?: boolean;
 }
 
@@ -42,6 +44,8 @@ export interface CellData {
   kind: number;
   style: number;
   cf: number;
+  /** Rich text: the text in runs with their own fonts. */
+  runs?: TextRun[];
 }
 
 export type Hit =
@@ -86,6 +90,7 @@ export class Grid {
   frozenCols = 0;
   autofilter: Layout["autofilter"] = null;
   hideGrid = false;
+  checkboxes: Checkbox[] = [];
 
   // Styles of the workbook.
   styles: CellStyle[] = [];
@@ -123,6 +128,7 @@ export class Grid {
   onContextMenu: (x: number, y: number) => void = () => {};
   onFill: (src: Rect, dst: Rect) => void = () => {};
   onFillAuto: (src: Rect) => void = () => {};
+  onCheckbox: (index: number) => void = () => {};
   /** While a formula is being typed: clicking cells inserts references instead of selecting. */
   pointMode: null | {
     onPick: (r: Rect, dragging: boolean) => void;
@@ -250,6 +256,7 @@ export class Grid {
     this.frozenCols = l?.freeze?.[1] ?? 0;
     this.autofilter = l?.autofilter ?? null;
     this.hideGrid = l?.hideGrid ?? false;
+    this.checkboxes = l?.checkboxes ?? [];
     this.rebuildColX();
     this.rebuildRowY();
     this.updateSpacer();
@@ -370,6 +377,7 @@ export class Grid {
         .then((b) => {
           if (sheet !== this.sheet) return;
           entry.block = b;
+          entry.rich = b.rich ? new Map(b.rich.map(([k, r]) => [k, r.runs])) : undefined;
           entry.gen = gen;
           this.render();
         })
@@ -397,7 +405,7 @@ export class Grid {
     const i = row % BR;
     if (i >= b.rows.length) return EMPTY;
     const k = i * b.cols + (col % BC);
-    return { text: b.text[k], kind: b.kinds[k], style: b.styles?.[k] ?? 0, cf: b.cf?.[k] ?? 0 };
+    return { text: b.text[k], kind: b.kinds[k], style: b.styles?.[k] ?? 0, cf: b.cf?.[k] ?? 0, runs: e.rich?.get(k) };
   }
 
   /** Data row number (0-based) shown in the row header for a view row. */

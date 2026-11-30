@@ -1,10 +1,20 @@
 // Drawing the grid on its canvas: cells (fills, grid lines, text with Excel's overflow, borders),
 // the selection, copy and fill marquees, formula references, other windows' cursors, headers.
 // It only reads the grid's state; everything it draws comes from Grid.
-import type { BorderLine, CellStyle } from "./api";
+import type { BorderLine, CellStyle, TextRun } from "./api";
 import { colName } from "./cells";
 import { hex, luminance, parseColor, readableOn, rgbOf } from "./color";
+import { drawCheckboxes } from "./grid-controls";
 import type { CellData, Grid } from "./grid";
+import { layoutRuns, type Line } from "./rich-text";
+
+/** Rich text laid out for a width: lines of pieces, and each run's font. */
+interface RichLayout {
+  lines: Line[];
+  fonts: { font: string; px: number; color?: number; shift: number; deco: "" | "u" | "s" }[];
+  /** Size of the largest font, for the line height. */
+  px: number;
+}
 
 /** Height of the column header row. */
 export const HH = 24;
@@ -16,6 +26,7 @@ export class GridPainter {
   private headerFont = `12px ${FONT_STACK}`;
   private fontCache = new Map<string, string>();
   private wrapCache = new Map<string, string[]>();
+  private richCache = new WeakMap<TextRun[], { key: string; layout: RichLayout }>();
 
   constructor(private readonly g: Grid) {}
 
@@ -23,6 +34,48 @@ export class GridPainter {
   clearCaches() {
     this.fontCache.clear();
     this.wrapCache.clear();
+    this.richCache = new WeakMap();
+  }
+
+  /** Lay out rich text: runs without a font of their own have the cell's (and its conditional format's). */
+  private richLayout(runs: TextRun[], st: CellStyle | undefined, dxf: CellStyle | undefined, width: number | undefined): RichLayout {
+    const key = `${width}|${st?.fontSize}|${st?.fontName}|${st?.bold}|${dxf?.bold}`;
+    const hit = this.richCache.get(runs);
+    if (hit && hit.key === key) return hit.layout;
+    const ctx = this.g.ctx;
+    const fonts = runs.map((r) => {
+      const f = r.font;
+      const small = f?.superscript || f?.subscript;
+      const base = f ? { ...st, bold: f.bold, italic: f.italic, fontSize: f.fontSize ?? st?.fontSize, fontName: f.fontName ?? st?.fontName } : st;
+      const font = this.fontFor(base as CellStyle | undefined, dxf);
+      let px = parseFloat(/(\d+(?:\.\d+)?)px/.exec(font)?.[1] ?? "13");
+      const sized = small ? font.replace(/[\d.]+px/, `${Math.round(px * 0.7)}px`) : font;
+      if (small) px = Math.round(px * 0.7);
+      const deco: "" | "u" | "s" = (f ? f.strike : st?.strike) ? "s" : (f ? f.underline : st?.underline) ? "u" : "";
+      return { font: sized, px, color: f?.color, shift: f?.superscript ? -px * 0.5 : f?.subscript ? px * 0.25 : 0, deco };
+    });
+    const measure = (t: string, i: number) => {
+      ctx.font = fonts[i].font;
+      return ctx.measureText(t).width;
+    };
+    const layout = { lines: layoutRuns(runs, measure, width), fonts, px: Math.max(...fonts.map((f) => f.px)) };
+    this.richCache.set(runs, { key, layout });
+    return layout;
+  }
+
+  /** Draw line `i` of rich text with its start at the alignment point `tx`. */
+  private drawRichLine(rich: RichLayout, i: number, tx: number, ty: number, align: string, color: string, colorOf: (c: number) => string) {
+    const ctx = this.g.ctx;
+    const line = rich.lines[i];
+    const x0 = align === "left" ? tx : align === "right" ? tx - line.width : tx - line.width / 2;
+    ctx.textAlign = "left";
+    for (const p of line.pieces) {
+      const f = rich.fonts[p.run];
+      ctx.font = f.font;
+      ctx.fillStyle = f.color === undefined ? color : colorOf(f.color);
+      ctx.fillText(p.text, x0 + p.x, ty + f.shift);
+      if (f.deco) ctx.fillRect(x0 + p.x, f.deco === "s" ? ty + f.shift - f.px * 0.3 : ty + f.shift + 2, p.w, 1);
+    }
   }
 
   fontFor(st: CellStyle | undefined, dxf?: CellStyle): string {
@@ -340,13 +393,19 @@ export class GridPainter {
       else if (ha === "center" || ha === "centeracross" || ha === "distributed") align = "center";
       else if (ha === "right") align = "right";
       const indent = (st?.indent ?? 0) * 9;
-      const pxSize = parseFloat(/(\d+(?:\.\d+)?)px/.exec(font)?.[1] ?? "13");
-      const lh = Math.round(pxSize * 1.25);
       const wrap = !!st?.wrap || ha === "justify";
-      const lines = wrap ? this.wrapLines(cell.text, Math.max(4, w - 6 - indent), font) : cell.text.split("\n").slice(0, 1);
+      const rich = cell.runs ? this.richLayout(cell.runs, st, dxf, wrap ? Math.max(4, w - 6 - indent) : undefined) : null;
+      ctx.font = font;
+      const pxSize = rich?.px ?? parseFloat(/(\d+(?:\.\d+)?)px/.exec(font)?.[1] ?? "13");
+      const lh = Math.round(pxSize * 1.25);
+      const lines = rich
+        ? rich.lines.slice(0, wrap ? undefined : 1).map((l) => l.pieces.map((p) => p.text).join(""))
+        : wrap
+          ? this.wrapLines(cell.text, Math.max(4, w - 6 - indent), font)
+          : cell.text.split("\n").slice(0, 1);
       let clipW = w;
       let clipX = x;
-      const tw = !wrap ? ctx.measureText(lines[0]).width : 0;
+      const tw = wrap ? 0 : rich ? rich.lines[0].width : ctx.measureText(lines[0]).width;
       if (!wrap && !mergedW && kind !== 1 && tw > w - 6) {
         // Let text overflow into empty neighbours, like Excel.
         const spill = (dir: 1 | -1, need: number) => {
@@ -400,7 +459,14 @@ export class GridPainter {
       // Never start above the cell for bottom/center alignment.
       if (va !== "top" && ty < y + 2 + asc) ty = y + 2 + asc;
       const deco = st?.underline || st?.strike || dxf?.underline || dxf?.strike;
-      for (const line of lines) {
+      const runColor = (c: number) => (fill !== undefined || !C.dark ? hex(c) : readableOn(c, bgRgb));
+      for (const [i, line] of lines.entries()) {
+        if (rich) {
+          this.drawRichLine(rich, i, tx, ty, align, color, runColor);
+          ty += lh;
+          if (ty - asc > y + h) break;
+          continue;
+        }
         ctx.fillText(line, tx, ty);
         if (deco) {
           const lw = ctx.measureText(line).width;
@@ -500,7 +566,10 @@ export class GridPainter {
     }
     ctx.setLineDash([]);
 
-    // 6. Autofilter buttons from the file.
+    // 6. Form-control check boxes.
+    drawCheckboxes(this.g, ctx, r0, r1, c0, c1, top);
+
+    // 7. Autofilter buttons from the file.
     const af = this.g.autofilter;
     if (af && af.row >= r0 && af.row <= r1) {
       for (let c = Math.max(af.c0, c0); c <= Math.min(af.c1, c1); c++) {

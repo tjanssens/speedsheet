@@ -100,6 +100,11 @@ enum Action {
         new: String,
         edits: Vec<FormulaEdit>,
     },
+    /// A check box without a linked cell was clicked; doing it again undoes it.
+    Checkbox {
+        sheet: usize,
+        index: usize,
+    },
 }
 
 const UNDO_LIMIT: usize = 500;
@@ -118,6 +123,8 @@ pub struct Workbook {
     pub names: Vec<DefinedName>,
     /// Macros from an .xlsm file.
     pub vba: Option<VbaProject>,
+    /// Title, author, custom properties (sensitivity labels) of the file.
+    pub props: crate::docprops::DocProps,
     /// Parts of the opened file that SpeedSheet cannot keep (charts, data validation, ...):
     /// saving over the original file would remove them. Empty when nothing would be lost.
     pub losses: Vec<String>,
@@ -173,6 +180,7 @@ impl Workbook {
             dxfs: Vec::new(),
             names,
             vba: None,
+            props: Default::default(),
             losses: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -259,6 +267,12 @@ impl Workbook {
             let old_ref = self.sheets[sheet].cell(r as usize, c as usize);
             if *old_ref == new {
                 continue;
+            }
+            // The same text typed again keeps its formatting.
+            if let (Cell::Rich(rt), Cell::Value(v)) = (old_ref, &new) {
+                if rt.value == *v {
+                    continue;
+                }
             }
             if matches!(old_ref, Cell::Formula(_)) || matches!(new, Cell::Formula(_)) {
                 structure_changed = true;
@@ -753,6 +767,57 @@ impl Workbook {
         Ok(())
     }
 
+    /// Where a check box's linked cell is: (sheet, row, col).
+    fn checkbox_link(&self, sheet: usize, index: usize) -> Option<(usize, usize, usize)> {
+        let b = self.sheets.get(sheet)?.checkboxes.get(index)?;
+        let (name, r, c) = crate::controls::parse_link(b.link.as_deref()?)?;
+        let s = match name {
+            Some(n) => self.sheets.iter().position(|s| s.name.eq_ignore_ascii_case(&n))?,
+            None => sheet,
+        };
+        Some((s, r as usize, c as usize))
+    }
+
+    /// 0 unchecked, 1 checked, 2 mixed. A linked cell decides: TRUE (or a non-zero number) is
+    /// checked, #N/A is mixed, anything else unchecked.
+    pub fn checkbox_state(&self, sheet: usize, index: usize) -> u8 {
+        let Some(b) = self.sheets.get(sheet).and_then(|s| s.checkboxes.get(index)) else { return 0 };
+        match self.checkbox_link(sheet, index) {
+            Some((s, r, c)) => match self.sheets[s].cell(r, c).value() {
+                Value::Bool(true) => 1,
+                Value::Number(n) if *n != 0.0 => 1,
+                Value::Error(crate::value::CellError::NA) => 2,
+                _ => 0,
+            },
+            None => b.checked,
+        }
+    }
+
+    /// Click a check box: it turns on, or off when it was on (or mixed). With a linked cell, the
+    /// cell gets TRUE or FALSE. Undoable.
+    pub fn toggle_checkbox(&mut self, sheet: usize, index: usize) -> Result<Change> {
+        let sh = self.sheet_checked(sheet)?;
+        let Some(b) = sh.checkboxes.get(index) else { return Err(Error::Read(format!("no check box {index}"))) };
+        let at = Change { sheet, row: b.from.row as usize, col: b.from.col as usize, structure: false, recalculated: 0 };
+        let on = self.checkbox_state(sheet, index) == 0;
+        if let Some((s, r, c)) = self.checkbox_link(sheet, index) {
+            let (changes, n) = self.write_cells(s, vec![(r as u32, c as u32, Cell::Value(Value::Bool(on)))]);
+            if !changes.is_empty() {
+                self.push_undo(Action::Cells { sheet: s, changes, styles: Vec::new() });
+            }
+            return Ok(Change { recalculated: n, ..at });
+        }
+        self.flip_checkbox(sheet, index);
+        self.push_undo(Action::Checkbox { sheet, index });
+        Ok(at)
+    }
+
+    fn flip_checkbox(&mut self, sheet: usize, index: usize) {
+        if let Some(b) = self.sheets.get_mut(sheet).and_then(|s| s.checkboxes.get_mut(index)) {
+            b.checked = if b.checked == 0 { 1 } else { 0 };
+        }
+    }
+
     pub fn undo(&mut self) -> Option<Change> {
         let a = self.undo.pop()?;
         let (inverse, change) = self.apply_action(a, true);
@@ -813,6 +878,15 @@ impl Workbook {
                 let (sheet, change) = self.toggle_sheet(index, sheet);
                 (Action::DeleteSheet { index, sheet }, change)
             }
+            Action::Checkbox { sheet, index } => {
+                self.flip_checkbox(sheet, index);
+                let (row, col) = self.sheets[sheet]
+                    .checkboxes
+                    .get(index)
+                    .map(|b| (b.from.row as usize, b.from.col as usize))
+                    .unwrap_or_default();
+                (Action::Checkbox { sheet, index }, Change { sheet, row, col, structure: false, recalculated: 0 })
+            }
             Action::RenameSheet { index, old, new, edits } => {
                 self.apply_formula_edits(&edits, undo);
                 self.sheets[index].name = if undo { old.clone() } else { new.clone() };
@@ -860,6 +934,7 @@ impl Workbook {
             match c {
                 Cell::Empty => false,
                 Cell::Value(Value::Text(t)) => contains_ci(t, &needle),
+                Cell::Rich(r) => contains_ci(r.text(), &needle),
                 Cell::Value(Value::Number(_) | Value::Date(_)) if !numeric_possible => false,
                 Cell::Value(v) => contains_ci(&v.display(), &needle),
                 Cell::Formula(f) => {

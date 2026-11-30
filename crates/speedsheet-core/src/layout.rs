@@ -88,6 +88,13 @@ pub(crate) struct SheetLayout {
     pub show_grid: bool,
     /// VBA code name (`<sheetPr codeName>`).
     pub codename: Option<String>,
+    /// Print settings and tab color.
+    pub page: crate::page::PageReader,
+    /// Relationship id of the legacy (VML) drawing, which holds notes and form controls.
+    pub legacy_drawing: Option<String>,
+    pub checkboxes: Vec<crate::controls::Checkbox>,
+    /// (row, col, text) of cells with rich text.
+    pub rich: Vec<(u32, u32, Arc<crate::rich::RichText>)>,
     /// Features in this sheet that SpeedSheet does not keep (see [`BookLayout::losses`]).
     pub losses: BTreeSet<&'static str>,
 }
@@ -113,6 +120,7 @@ pub(crate) struct BookLayout {
     pub vba_signature: Option<Vec<u8>>,
     /// The workbook's VBA code name (`<workbookPr codeName>`).
     pub codename: Option<String>,
+    pub props: crate::docprops::DocProps,
     /// Features of the file that SpeedSheet cannot keep: writing the workbook back would
     /// remove them. Human-readable, for the warning before saving.
     pub losses: BTreeSet<&'static str>,
@@ -140,7 +148,6 @@ const UNKEPT_PARTS: &[(&str, &str)] = &[
     ("xl/querytables/", "Data connections"),
     ("xl/model/", "Data model (Power Pivot)"),
     ("xl/activex/", "Form and ActiveX controls"),
-    ("xl/ctrlprops/", "Form and ActiveX controls"),
     ("xl/embeddings/", "Embedded objects"),
     ("xl/richdata/", "Pictures in cells and data types"),
     ("xl/macrosheets/", "Excel 4 macro sheets"),
@@ -150,7 +157,7 @@ const UNKEPT_PARTS: &[(&str, &str)] = &[
 ];
 
 /// Decode XML text with its entity references (quick-xml reports `&amp;` and friends apart).
-fn push_entity(out: &mut String, name: &str) {
+pub(crate) fn push_entity(out: &mut String, name: &str) {
     match name {
         "lt" => out.push('<'),
         "gt" => out.push('>'),
@@ -223,7 +230,7 @@ pub(crate) fn parse_area(s: &str) -> Option<Area> {
     Some(Area { r0: r0.min(r1), c0: c0.min(c1), r1: r0.max(r1), c1: c0.max(c1) })
 }
 
-fn attr<'a>(e: &'a BytesStart, name: &str) -> Option<std::borrow::Cow<'a, str>> {
+pub(crate) fn attr<'a>(e: &'a BytesStart, name: &str) -> Option<std::borrow::Cow<'a, str>> {
     for a in e.attributes().with_checks(false).flatten() {
         if a.key.local_name().as_ref() == name {
             let v = a
@@ -236,11 +243,11 @@ fn attr<'a>(e: &'a BytesStart, name: &str) -> Option<std::borrow::Cow<'a, str>> 
     None
 }
 
-fn attr_f32(e: &BytesStart, name: &str) -> Option<f32> {
+pub(crate) fn attr_f32(e: &BytesStart, name: &str) -> Option<f32> {
     attr(e, name).and_then(|v| v.trim().parse().ok())
 }
 
-fn attr_true(e: &BytesStart, name: &str) -> bool {
+pub(crate) fn attr_true(e: &BytesStart, name: &str) -> bool {
     attr(e, name).is_some_and(|v| v == "1" || v == "true")
 }
 
@@ -254,7 +261,7 @@ fn is_locked(e: &BytesStart, flags: &[&str]) -> bool {
         })
 }
 
-fn xml<R: BufRead>(r: R) -> Reader<R> {
+pub(crate) fn xml<R: BufRead>(r: R) -> Reader<R> {
     let mut x = Reader::from_reader(r);
     let c = x.config_mut();
     c.check_end_names = false;
@@ -263,7 +270,7 @@ fn xml<R: BufRead>(r: R) -> Reader<R> {
     x
 }
 
-fn read_entry<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, path: &str) -> Option<String> {
+pub(crate) fn read_entry<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, path: &str) -> Option<String> {
     let mut f = zip.by_name(path).ok()?;
     let mut s = String::new();
     f.read_to_string(&mut s).ok()?;
@@ -299,8 +306,19 @@ pub(crate) fn read_book_layout<R: Read + Seek>(reader: R, palette_len: usize) ->
         }
     }
     let has = |prefix: &str| lower.iter().any(|n| n.starts_with(prefix));
-    if has("xl/drawings/drawing") && !has("xl/charts/") && !has("xl/media/") {
-        out.losses.insert("Shapes and text boxes");
+    if !has("xl/charts/") && !has("xl/media/") {
+        // Drawings that only mirror form controls (kept from the VML) lose nothing.
+        let drawings: Vec<String> = names
+            .iter()
+            .filter(|(l, _)| l.starts_with("xl/drawings/drawing") && l.ends_with(".xml"))
+            .map(|(_, n)| n.clone())
+            .collect();
+        for d in drawings {
+            if read_entry(&mut zip, &d).is_none_or(|x| crate::controls::drawing_has_shapes(&x)) {
+                out.losses.insert("Shapes and text boxes");
+                break;
+            }
+        }
     }
     if let Some(p) = find("xl/vbaProject.bin") {
         if let Ok(mut f) = zip.by_name(&p) {
@@ -318,10 +336,13 @@ pub(crate) fn read_book_layout<R: Read + Seek>(reader: R, palette_len: usize) ->
             }
         }
     }
+    out.props = crate::docprops::read(&mut zip);
+    // Rich shared strings, by index: only read in full when there is a run at all.
+    let mut rich = HashMap::new();
     if let Some(p) = find("xl/sharedStrings.xml") {
-        if let Ok(f) = zip.by_name(&p) {
-            if has_rich_text(f) {
-                out.losses.insert("Text formatting within cells (rich text)");
+        if zip.by_name(&p).is_ok_and(has_rich_text) {
+            if let Ok(f) = zip.by_name(&p) {
+                rich = crate::rich::read_shared(BufReader::with_capacity(1 << 16, f));
             }
         }
     }
@@ -416,19 +437,70 @@ pub(crate) fn read_book_layout<R: Read + Seek>(reader: R, palette_len: usize) ->
     if let Some(styles) = find("xl/styles.xml").and_then(|p| read_entry(&mut zip, &p)) {
         out.dxfs = read_dxfs(&styles);
     }
+    let mut controls = 0usize;
     for (name, id) in sheets {
         let Some(path) = targets.get(&id).and_then(|t| find(t)) else { continue };
         let Ok(f) = zip.by_name(&path) else { continue };
-        let layout = read_sheet_layout(BufReader::with_capacity(1 << 16, f), palette_len);
+        let mut layout = read_sheet_layout(BufReader::with_capacity(1 << 16, f), palette_len, &rich);
+        if let Some(rid) = layout.legacy_drawing.take() {
+            let vml = part_target(&mut zip, &path, &rid).and_then(|t| find(&t)).and_then(|p| read_entry(&mut zip, &p));
+            if let Some(vml) = vml {
+                let c = crate::controls::read_vml(&vml);
+                controls += c.checkboxes.len() + c.others;
+                if c.others > 0 {
+                    out.losses.insert("Form and ActiveX controls");
+                }
+                layout.checkboxes = c.checkboxes;
+            }
+        }
         out.sheets.insert(name, layout);
     }
+    // Every form control has a part in xl/ctrlProps/; one that was not read would be lost.
+    if lower.iter().filter(|n| n.starts_with("xl/ctrlprops/")).count() > controls {
+        out.losses.insert("Form and ActiveX controls");
+    }
     out
+}
+
+/// The part a relationship of `part` points to (`xl/worksheets/sheet1.xml` + `rId2` ->
+/// `xl/drawings/vmlDrawing1.vml`).
+fn part_target<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, part: &str, rid: &str) -> Option<String> {
+    let (dir, file) = part.rsplit_once('/')?;
+    let rels = read_entry(zip, &format!("{dir}/_rels/{file}.rels"))?;
+    let mut x = xml(rels.as_bytes());
+    let mut buf = Vec::new();
+    loop {
+        match x.read_event_into(&mut buf) {
+            Ok(Event::Start(e) | Event::Empty(e)) if e.local_name().as_ref() == "Relationship" => {
+                if attr(&e, "Id").as_deref() == Some(rid) {
+                    let t = attr(&e, "Target")?;
+                    if let Some(abs) = t.strip_prefix('/') {
+                        return Some(abs.to_string());
+                    }
+                    let mut parts: Vec<&str> = dir.split('/').collect();
+                    for seg in t.split('/') {
+                        match seg {
+                            ".." => {
+                                parts.pop();
+                            }
+                            "." | "" => {}
+                            s => parts.push(s),
+                        }
+                    }
+                    return Some(parts.join("/"));
+                }
+            }
+            Ok(Event::Eof) | Err(_) => return None,
+            _ => {}
+        }
+        buf.clear();
+    }
 }
 
 /// A `cfRule` being read: (type, operator, text, dxf id, stopIfTrue).
 type PendingRule = (String, Option<String>, Option<String>, u32, bool);
 
-fn read_sheet_layout<R: BufRead>(r: R, palette_len: usize) -> SheetLayout {
+fn read_sheet_layout<R: BufRead>(r: R, palette_len: usize, rich: &HashMap<u32, Arc<crate::rich::RichText>>) -> SheetLayout {
     let mut l = SheetLayout { show_grid: true, ..Default::default() };
     let mut in_header_footer = false;
     let mut x = xml(r);
@@ -508,6 +580,7 @@ fn read_sheet_layout<R: BufRead>(r: R, palette_len: usize) -> SheetLayout {
             "c" => {
                 // Attributes in their usual order: r, s, t.
                 let mut s: u32 = 0;
+                let mut kind = 0u8;
                 for a in e.attributes().with_checks(false).flatten() {
                     match a.key.as_ref() {
                         "r" => {
@@ -517,14 +590,54 @@ fn read_sheet_layout<R: BufRead>(r: R, palette_len: usize) -> SheetLayout {
                             }
                         }
                         "s" => s = a.value.parse().unwrap_or(0),
+                        "t" => {
+                            kind = match a.value.as_ref() {
+                                "s" => b's',
+                                "inlineStr" => b'i',
+                                _ => 0,
+                            }
+                        }
                         _ => {}
                     }
                 }
                 if s > 0 && (s as usize) < palette_len && s <= u16::MAX as u32 {
                     l.styles.push((row, col, s as u16));
                 }
+                let cell_col = col;
                 col += 1;
-                if !empty {
+                // A shared string that is rich, or an inline string (which may be).
+                if !empty && ((kind == b's' && !rich.is_empty()) || kind == b'i') {
+                    let mut depth = 1;
+                    let mut in_v = false;
+                    let mut v = String::new();
+                    loop {
+                        buf.clear();
+                        match x.read_event_into(&mut buf) {
+                            Ok(Event::Start(e2)) if e2.local_name().as_ref() == "is" => {
+                                if let Some(rt) = crate::rich::read_runs(&mut x, &mut buf) {
+                                    l.rich.push((row, cell_col, Arc::new(rt)));
+                                }
+                            }
+                            Ok(Event::Start(e2)) => {
+                                depth += 1;
+                                in_v = e2.local_name().as_ref() == "v";
+                            }
+                            Ok(Event::Text(t)) if in_v => v.push_str(&t),
+                            Ok(Event::End(_)) => {
+                                in_v = false;
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            Ok(Event::Eof) | Err(_) => return l,
+                            _ => {}
+                        }
+                    }
+                    if let Some(rt) = v.trim().parse::<u32>().ok().and_then(|i| rich.get(&i)) {
+                        l.rich.push((row, cell_col, rt.clone()));
+                    }
+                } else if !empty {
                     // Skip the cell body quickly.
                     let mut depth = 1;
                     loop {
@@ -552,7 +665,10 @@ fn read_sheet_layout<R: BufRead>(r: R, palette_len: usize) -> SheetLayout {
                 if attr(&e, "outlineLevel").is_some_and(|v| v != "0") {
                     l.losses.insert("Grouped rows or columns (outline)");
                 }
-                let ht = if attr_true(&e, "customHeight") { attr_f32(&e, "ht").map(pt_to_px) } else { None };
+                // Excel also stores the height it fitted to wrapped text, without `customHeight`,
+                // and opens the row at that height. Only a height equal to the default adds nothing.
+                let default = l.default_row_height.unwrap_or(20.0);
+                let ht = attr_f32(&e, "ht").map(pt_to_px).filter(|h| attr_true(&e, "customHeight") || (h - default).abs() >= 1.0);
                 if hidden || ht.is_some() {
                     l.rows.push((row, ht, hidden));
                 }
@@ -658,6 +774,7 @@ fn read_sheet_layout<R: BufRead>(r: R, palette_len: usize) -> SheetLayout {
                 in_formula = true;
             }
             "sheetPr" => l.codename = attr(&e, "codeName").map(|v| v.into_owned()),
+            "legacyDrawing" => l.legacy_drawing = attr(&e, "id").map(|v| v.into_owned()),
             "dataValidation" => {
                 l.losses.insert("Data validation (drop-down lists)");
             }
@@ -674,6 +791,9 @@ fn read_sheet_layout<R: BufRead>(r: R, palette_len: usize) -> SheetLayout {
                 l.losses.insert("Page breaks");
             }
             "headerFooter" if !empty => in_header_footer = true,
+            n @ ("pageSetUpPr" | "tabColor" | "pageSetup" | "printOptions" | "pageMargins") => {
+                l.page.element(n, &e);
+            }
             "oddHeader" | "oddFooter" | "evenHeader" | "evenFooter" | "firstHeader" | "firstFooter"
                 if in_header_footer && !empty =>
             {
@@ -796,7 +916,7 @@ fn read_dxfs(styles: &str) -> Vec<CellStyle> {
 const THEME: [u32; 12] =
     [0xFFFFFF, 0x000000, 0xE7E6E6, 0x44546A, 0x4472C4, 0xED7D31, 0xA5A5A5, 0xFFC000, 0x5B9BD5, 0x70AD47, 0x0563C1, 0x954F72];
 
-fn color_of(e: &BytesStart) -> Option<u32> {
+pub(crate) fn color_of(e: &BytesStart) -> Option<u32> {
     if let Some(rgb) = attr(e, "rgb") {
         let v = u32::from_str_radix(rgb.trim(), 16).ok()?;
         return Some(v & 0xFFFFFF);
@@ -848,7 +968,7 @@ mod tests {
 <autoFilter ref="A2:E9"><filterColumn colId="0"/></autoFilter><mergeCells count="1"><mergeCell ref="A1:C1"/></mergeCells>
 <conditionalFormatting sqref="B3:B9"><cfRule type="cellIs" dxfId="0" priority="1" operator="greaterThan"><formula>10</formula></cfRule><cfRule type="containsText" dxfId="1" priority="2" text="a&amp;b"><formula>NOT(ISERROR(SEARCH("a&amp;b",B3)))</formula></cfRule></conditionalFormatting>
 </worksheet>"#;
-        let l = read_sheet_layout(xml.as_bytes(), 10);
+        let l = read_sheet_layout(xml.as_bytes(), 10, &HashMap::new());
         assert_eq!(l.styles, vec![(0, 0, 3), (0, 1, 2)]);
         assert_eq!(l.cols, vec![(0, 1, Some(145.0), false), (3, 3, Some(0.0), true)]);
         assert_eq!(l.rows, vec![(0, Some(40.0), false), (2, None, true)]);
@@ -859,5 +979,16 @@ mod tests {
         assert_eq!(l.cond.len(), 1);
         assert_eq!(l.cond[0].rules[0].test, CfTest::Cell { op: "gt".into(), a: "10".into(), b: None });
         assert_eq!(l.cond[0].rules[1].test, CfTest::ContainsText { text: "a&b".into() });
+    }
+
+    #[test]
+    fn row_heights_without_custom_flag() {
+        // Excel stores the height of rows it fitted to wrapped text without `customHeight`, and
+        // opens them at that height. A height equal to the default is no height at all.
+        let xml = r#"<worksheet><sheetFormatPr defaultRowHeight="14.4"/><sheetData>
+<row r="1" ht="144"><c r="A1"/></row><row r="2" ht="14.4"><c r="A2"/></row><row r="3" ht="30" customHeight="1"/>
+</sheetData></worksheet>"#;
+        let l = read_sheet_layout(xml.as_bytes(), 10, &HashMap::new());
+        assert_eq!(l.rows, vec![(0, Some(192.0), false), (2, Some(40.0), false)]);
     }
 }
