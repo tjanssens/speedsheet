@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Horizontal alignment. `General` means: numbers right, text left, like Excel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Hash)]
@@ -89,6 +89,28 @@ pub struct CellStyle {
     pub num_fmt: Option<Arc<str>>,
     /// Left, right, top, bottom.
     pub borders: [Option<BorderLine>; 4],
+}
+
+/// One formatting change the user applies to a block of cells; the rest of each cell's format
+/// stays. Colors are 0xRRGGBB, `None` takes the color off ("No fill", "Automatic").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FormatChange {
+    Fill(Option<u32>),
+    Color(Option<u32>),
+}
+
+impl FormatChange {
+    /// `style` with this change applied.
+    pub fn apply(self, style: &CellStyle) -> CellStyle {
+        let mut out = style.clone();
+        match self {
+            FormatChange::Fill(c) => out.fill = c.map(|c| c & 0xFF_FFFF),
+            // Black is the automatic text color, as when reading a file.
+            FormatChange::Color(c) => out.color = c.map(|c| c & 0xFF_FFFF).filter(|&c| c != 0),
+        }
+        out
+    }
 }
 
 fn is_zero(v: &u8) -> bool {

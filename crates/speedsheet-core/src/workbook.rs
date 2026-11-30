@@ -1,6 +1,6 @@
 //! The workbook: sheets plus editing operations with undo/redo.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ use crate::formula::parser::{mentions_sheet, rename_sheet_in_formula, shift_form
 use crate::formula::{self, DepIndex, Pos};
 use crate::layout::Area;
 use crate::sheet::{Cell, Sheet};
-use crate::style::CellStyle;
+use crate::style::{CellStyle, FormatChange};
 use crate::value::Value;
 use crate::{Error, Result};
 
@@ -363,6 +363,44 @@ impl Workbook {
             self.push_undo(Action::Cells { sheet, changes, styles: Vec::new() });
         }
         Ok(Change { sheet, row: vr0, col: c0, structure: false, recalculated: n })
+    }
+
+    /// Change the format of a rectangle given in view rows (inclusive), e.g. its fill color.
+    /// Rows hidden by a filter keep their format, like in Excel. One undo step.
+    pub fn format(&mut self, sheet: usize, vr0: usize, c0: usize, vr1: usize, c1: usize, change: FormatChange) -> Result<Change> {
+        self.sheet_checked(sheet)?;
+        let sh = &self.sheets[sheet];
+        let c1 = c1.min(crate::MAX_COLS - 1);
+        // Each existing style becomes one new style; cells that shared a style keep sharing it.
+        let mut mapped: HashMap<u16, u16> = HashMap::new();
+        let mut styles: Vec<(u32, u32, u16, u16)> = Vec::new();
+        for vr in vr0..=vr1 {
+            let Some(r) = sh.data_row(vr).filter(|&r| r < crate::MAX_ROWS) else { break };
+            for c in c0..=c1 {
+                let old = sh.style_id(r, c);
+                let new = match mapped.get(&old) {
+                    Some(&id) => id,
+                    None => {
+                        let base = self.styles.get(old as usize).cloned().unwrap_or_default();
+                        let id = intern_style(&mut self.styles, change.apply(&base))?;
+                        mapped.insert(old, id);
+                        id
+                    }
+                };
+                if new != old {
+                    styles.push((r as u32, c as u32, old, new));
+                }
+            }
+        }
+        let sh = &mut self.sheets[sheet];
+        for &(r, c, _, new) in &styles {
+            sh.set_style_id(r as usize, c as usize, new);
+        }
+        let first = styles.first().map_or((vr0, c0), |s| (s.0 as usize, s.1 as usize));
+        if !styles.is_empty() {
+            self.push_undo(Action::Cells { sheet, changes: Vec::new(), styles });
+        }
+        Ok(Change { sheet, row: first.0, col: first.1, structure: false, recalculated: 0 })
     }
 
     /// Fill handle: extend `src` (view rows, inclusive) to cover `dst`, which contains `src` and
@@ -879,4 +917,14 @@ impl Workbook {
     pub fn evaluate(&self, sheet: usize, src: &str) -> Value {
         formula::evaluate_standalone(self, sheet, src.strip_prefix('=').unwrap_or(src))
     }
+}
+
+/// The id of `style` in the workbook's style table, added when it is new.
+fn intern_style(styles: &mut Vec<CellStyle>, style: CellStyle) -> Result<u16> {
+    if let Some(i) = styles.iter().position(|s| *s == style) {
+        return u16::try_from(i).map_err(|_| Error::TooManyFormats);
+    }
+    let id = u16::try_from(styles.len()).map_err(|_| Error::TooManyFormats)?;
+    styles.push(style);
+    Ok(id)
 }

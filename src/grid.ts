@@ -225,7 +225,7 @@ export class Grid {
     this.updateSpacer();
   }
 
-  /** Workbook styles (once per opened file). */
+  /** Workbook styles (when a file is opened or a new format is used). */
   setStyles(styles: CellStyle[], dxfs: CellStyle[]) {
     this.styles = styles;
     this.dxfs = dxfs;

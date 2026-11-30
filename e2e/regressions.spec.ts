@@ -47,3 +47,90 @@ test("a slow undo does not pull the cursor away from where the user clicked mean
   await page.waitForFunction(() => (window as unknown as { __speedsheet: { state(): { callsInFlight: number } } }).__speedsheet.state().callsInFlight === 0);
   await expect(nameBox).toHaveValue("D7");
 });
+
+// Issue #28: "ik kan de kleuren van een cel niet wijzigen" (cell colors could not be changed).
+test("the toolbar changes the fill and text color of the selected cells", async ({ page }) => {
+  mkdirSync("target/e2e", { recursive: true });
+  const file = resolve("target/e2e/regressions-colors.xlsx");
+  copyFileSync("testdata/styled-members.xlsx", file);
+  page.on("dialog", (d) => void (d.type() === "prompt" ? d.accept(file) : d.dismiss()));
+  await page.goto("/");
+  await page.waitForFunction(() => "__speedsheet" in window);
+  const scroller = page.locator("#scroller");
+  const nameBox = page.locator("#name-box");
+  await scroller.focus();
+  await page.keyboard.press("Control+o");
+  await expect(page.locator("#tabs")).toContainText("Leden 2026");
+
+  type Hooks = { __speedsheet: { call(cmd: string, a: object): Promise<unknown>; state(): { callsInFlight: number } } };
+  const styleOf = (row: number, col: number) =>
+    page.evaluate(
+      async ([row, col]) => {
+        const h = (window as unknown as Hooks).__speedsheet;
+        const block = (await h.call("get_cells", { sheet: 0, r0: row, c0: col, r1: row, c1: col })) as { styles: number[] };
+        const st = (await h.call("get_styles", {})) as { styles: { fill?: number; color?: number }[] };
+        return st.styles[block.styles[0]] ?? {};
+      },
+      [row, col],
+    );
+  const settled = () => page.waitForFunction(() => (window as unknown as Hooks).__speedsheet.state().callsInFlight === 0);
+
+  // Select H20:I21 (empty cells below the table) and give them a fill from the palette.
+  await nameBox.fill("H20");
+  await nameBox.press("Enter");
+  await page.keyboard.press("Shift+ArrowDown");
+  await page.keyboard.press("Shift+ArrowRight");
+  await page.locator('[data-cmd="fillColor"]').click();
+  await page.locator('#popover .swatch[data-color="#00b050"]').click();
+  await expect(page.locator("#popover")).toBeHidden();
+  await settled();
+  expect((await styleOf(19, 7)).fill).toBe(0x00b050);
+  expect((await styleOf(20, 8)).fill).toBe(0x00b050);
+  await expect(page.locator('[data-cmd="fillColor"] .color-bar')).toHaveCSS("background-color", "rgb(0, 176, 80)");
+
+  // Text color, then "Automatic" takes it off again.
+  await page.locator('[data-cmd="textColor"]').click();
+  await page.locator('#popover .swatch[data-color="#c00000"]').first().click();
+  await settled();
+  expect((await styleOf(19, 7)).color).toBe(0xc00000);
+  await page.locator('[data-cmd="textColor"]').click();
+  await page.locator("#popover button", { hasText: "Automatic" }).click();
+  await settled();
+  expect((await styleOf(19, 7)).color).toBeUndefined();
+  expect((await styleOf(19, 7)).fill).toBe(0x00b050);
+
+  // Each color change is one undo step.
+  await page.keyboard.press("Control+z");
+  await settled();
+  expect((await styleOf(19, 7)).color).toBe(0xc00000);
+  await page.keyboard.press("Control+z");
+  await settled();
+  await page.keyboard.press("Control+z");
+  await settled();
+  const back = await styleOf(19, 7);
+  expect([back.fill, back.color]).toEqual([undefined, undefined]);
+
+  // Quick colors: Ctrl+2 fills with the second one (red at first), Ctrl+0 with the tenth.
+  // (Undo put the cursor on H20 alone.)
+  await page.keyboard.press("Control+2");
+  await settled();
+  expect((await styleOf(19, 7)).fill).toBe(0xff0000);
+  await page.keyboard.press("Control+0");
+  await settled();
+  expect((await styleOf(19, 7)).fill).toBe(0x7030a0);
+
+  // The context menu offers the palette too, for the cell clicked.
+  const box = (await page.locator("#scroller").boundingBox())!;
+  const at = { x: box.x + 220, y: box.y + 160 };
+  await page.mouse.click(at.x, at.y, { button: "right" });
+  await page.keyboard.press("Escape");
+  const { row, col } = await page.evaluate(() => (window as unknown as { __speedsheet: { state(): { active: { row: number; col: number } } } }).__speedsheet.state().active);
+  await page.keyboard.press("Control+2");
+  await settled();
+  expect((await styleOf(row, col)).fill).toBe(0xff0000);
+  await page.mouse.click(at.x, at.y, { button: "right" });
+  await page.locator("#popover button", { hasText: "Fill color…" }).click();
+  await page.locator("#popover button", { hasText: "No fill" }).click();
+  await settled();
+  expect((await styleOf(row, col)).fill).toBeUndefined();
+});

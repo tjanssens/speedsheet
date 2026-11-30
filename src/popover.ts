@@ -1,5 +1,6 @@
-// Filter popover (Excel-style value list + condition) and a small context menu.
+// Filter popover (Excel-style value list + condition), a small context menu and a color picker.
 import type { FilterCond } from "./api";
+import { hex } from "./color";
 
 const pop = document.getElementById("popover")!;
 const state = { onClose: null as (() => void) | null };
@@ -70,6 +71,108 @@ export function openMenu(x: number, y: number, items: MenuItem[]) {
     pop.style.padding = "";
   };
   place(x, y);
+}
+
+export interface ColorPickerOpts {
+  x: number;
+  y: number;
+  /** "No fill" or "Automatic": takes the color off. */
+  noneLabel: string;
+  theme: number[][];
+  standard: number[];
+  /** The color shown as chosen, if any. */
+  current: number | null;
+  onPick: (color: number | null) => void;
+  /** An extra button at the bottom (opens the quick color settings). */
+  footer?: { label: string; action: () => void };
+}
+
+/** A palette like Excel's: no color, theme colors with variants, standard colors, more colors. */
+export function openColorPicker(o: ColorPickerOpts) {
+  closePopover();
+  pop.innerHTML = "";
+  pop.classList.add("color-picker");
+  const pick = (c: number | null) => {
+    closePopover();
+    o.onPick(c);
+  };
+  const swatches = (row: number[]) =>
+    el(
+      "div",
+      { className: "swatches" },
+      ...row.map((c) => {
+        const b = el("button", { className: "swatch" + (c === o.current ? " current" : ""), title: hex(c).toUpperCase() });
+        b.style.background = hex(c);
+        b.dataset.color = hex(c);
+        b.onclick = () => pick(c);
+        return b;
+      }),
+    );
+  const none = el("button", { className: "bordered none", textContent: o.noneLabel });
+  none.onclick = () => pick(null);
+  // The system color dialog, for any other color.
+  const custom = el("input", { type: "color", value: hex(o.current ?? 0) });
+  custom.onchange = () => pick(parseInt(custom.value.slice(1), 16));
+  const more = el("button", { className: "bordered", textContent: "More colors…" });
+  more.onclick = () => custom.click();
+  pop.append(
+    none,
+    el("div", { className: "note", textContent: "Theme colors" }),
+    ...o.theme.map(swatches),
+    el("div", { className: "note", textContent: "Standard colors" }),
+    swatches(o.standard),
+    el("div", { className: "row" }, more),
+    custom,
+  );
+  const footer = o.footer;
+  if (footer) {
+    const b = el("button", { className: "bordered", textContent: footer.label });
+    b.onclick = () => {
+      closePopover();
+      footer.action();
+    };
+    pop.append(el("div", { className: "row" }, b));
+  }
+  state.onClose = () => pop.classList.remove("color-picker");
+  place(o.x, o.y);
+}
+
+export interface QuickColorsOpts {
+  x: number;
+  y: number;
+  colors: number[];
+  /** The shortcut shown for each color ("Ctrl+1"). */
+  keyOf: (slot: number) => string;
+  onChange: (slot: number, color: number) => void;
+  onReset: () => void;
+}
+
+/** Settings for the quick colors: one row per shortcut, click the color to change it. */
+export function openQuickColors(o: QuickColorsOpts) {
+  closePopover();
+  pop.innerHTML = "";
+  pop.classList.add("color-picker");
+  const list = el("div", { className: "quick-colors" });
+  o.colors.forEach((c, slot) => {
+    const input = el("input", { type: "color", value: hex(c), title: `Color for ${o.keyOf(slot)}` });
+    input.onchange = () => o.onChange(slot, parseInt(input.value.slice(1), 16));
+    list.append(el("label", {}, el("span", { textContent: o.keyOf(slot) }), input));
+  });
+  const reset = el("button", { className: "bordered", textContent: "Reset" });
+  reset.onclick = () => {
+    closePopover();
+    o.onReset();
+  };
+  const done = el("button", { className: "primary", textContent: "Done" });
+  done.onclick = closePopover;
+  pop.append(
+    el("h3", { textContent: "Quick fill colors" }),
+    el("div", { className: "note", textContent: "Select cells and press the shortcut to fill them." }),
+    list,
+    el("div", { className: "actions" }, reset, done),
+  );
+  state.onClose = () => pop.classList.remove("color-picker");
+  place(o.x, o.y);
 }
 
 const OPS: [string, string][] = [

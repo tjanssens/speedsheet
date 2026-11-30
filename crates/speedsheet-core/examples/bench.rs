@@ -5,6 +5,7 @@
 
 use std::time::Instant;
 
+use speedsheet_core::style::FormatChange;
 use speedsheet_core::{io, Filter, FilterCond, FilterOp, Workbook};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -42,6 +43,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let t = Instant::now();
     io::save(&mut wb, &out, 0)?;
     println!("save xlsx {:>8.0} ms", t.elapsed().as_secs_f64() * 1e3);
+
+    // A fill color on a whole column (selected from its header), then undone.
+    let rows = wb.sheets[0].row_count();
+    let t = Instant::now();
+    wb.format(0, 0, 2, rows - 1, 2, FormatChange::Fill(Some(0xFFFF00)))?;
+    wb.undo();
+    println!("color col {:>8.0} ms  ({} cells, and undo)", t.elapsed().as_secs_f64() * 1e3, rows);
     chain()?;
     Ok(())
 }

@@ -64,6 +64,7 @@ UI code is in `src/`, engine code in `crates/speedsheet-core/src/`, core tests i
 | Sheet tabs: switch, add, rename, delete | click, +, double-click, right-click | `src/book.ts` | `workbook.rs`, `feedback.rs` | `add_sheet`, `rename_sheet`, `delete_sheet` |
 | Column width, row height, autofit | drag a header border, double-click it | `src/grid-mouse.ts`, `src/commands.ts` | none in the UI | `set_col_width`, `set_row_height` |
 | Excel formatting shown (fonts, fills, borders, number formats, merges, frozen panes, conditional formats) | open a formatted file | `src/grid-paint.ts`, `crates/speedsheet-core/src/style.rs`, `crates/speedsheet-core/src/layout.rs`, `crates/speedsheet-core/src/numfmt.rs` | `formatting.rs`, `screens.spec.ts` (screenshots) | `get_cells`, `get_styles`, `get_layout` |
+| Fill color and text color of cells | toolbar `fillColor`, `textColor`, context menu: palette, "No fill"/"Automatic", "More colors…"; Ctrl+1 … Ctrl+0 fill with ten quick colors set up under "Quick colors…" | `src/format.ts`, `src/palette.ts`, `src/popover.ts`, `Workbook::format` | `feedback.rs`, `invariants.rs` (undo, save keep colors), `palette.test.ts`, `regressions.spec.ts` | `set_format`, `get_styles` |
 | Theme: system, light, dark, light sheet | toolbar `theme` | `src/commands.ts` | `screens.spec.ts` (screenshots) | |
 | Print | toolbar `print`, Ctrl+P | `src/commands.ts`, `crates/speedsheet-core/src/ops.rs` | none | `print_html` |
 

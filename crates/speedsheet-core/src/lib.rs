@@ -50,6 +50,8 @@ pub enum Error {
     InvalidName(String),
     #[error("a workbook needs at least one sheet")]
     LastSheet,
+    #[error("too many different cell formats in this workbook")]
+    TooManyFormats,
     /// Saving over the opened file would remove these features (see `Workbook::losses`).
     #[error("saving over the original file would remove: {}", .0.join(", "))]
     WouldLoseData(Vec<String>),
