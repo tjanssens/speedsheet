@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-/// Client id of the GitHub App that SpeedSheet logs in with (public, not a secret). Empty means
+/// Client id of the "SpeedSheet Feedback" GitHub App (public, not a secret). Empty means
 /// the login is not offered. A build can override it with `SPEEDSHEET_GITHUB_CLIENT_ID`.
-const CLIENT_ID: &str = "";
+const CLIENT_ID: &str = "Iv23li7tuJTJmoRtNnFm";
 
 pub fn client_id() -> Option<&'static str> {
     option_env!("SPEEDSHEET_GITHUB_CLIENT_ID").filter(|s| !s.is_empty()).or(Some(CLIENT_ID).filter(|s| !s.is_empty()))
