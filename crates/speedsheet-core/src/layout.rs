@@ -308,11 +308,8 @@ pub(crate) fn read_book_layout<R: Read + Seek>(reader: R, palette_len: usize) ->
     let has = |prefix: &str| lower.iter().any(|n| n.starts_with(prefix));
     if !has("xl/charts/") && !has("xl/media/") {
         // Drawings that only mirror form controls (kept from the VML) lose nothing.
-        let drawings: Vec<String> = names
-            .iter()
-            .filter(|(l, _)| l.starts_with("xl/drawings/drawing") && l.ends_with(".xml"))
-            .map(|(_, n)| n.clone())
-            .collect();
+        let drawings: Vec<String> =
+            names.iter().filter(|(l, _)| l.starts_with("xl/drawings/drawing")).map(|(_, n)| n.clone()).collect();
         for d in drawings {
             if read_entry(&mut zip, &d).is_none_or(|x| crate::controls::drawing_has_shapes(&x)) {
                 out.losses.insert("Shapes and text boxes");
@@ -446,7 +443,7 @@ pub(crate) fn read_book_layout<R: Read + Seek>(reader: R, palette_len: usize) ->
             let vml = part_target(&mut zip, &path, &rid).and_then(|t| find(&t)).and_then(|p| read_entry(&mut zip, &p));
             if let Some(vml) = vml {
                 let c = crate::controls::read_vml(&vml);
-                controls += c.checkboxes.len() + c.others;
+                controls += c.checkboxes.len();
                 if c.others > 0 {
                     out.losses.insert("Form and ActiveX controls");
                 }
@@ -455,7 +452,8 @@ pub(crate) fn read_book_layout<R: Read + Seek>(reader: R, palette_len: usize) ->
         }
         out.sheets.insert(name, layout);
     }
-    // Every form control has a part in xl/ctrlProps/; one that was not read would be lost.
+    // Every form control has a part in xl/ctrlProps/; more parts than check boxes read means
+    // controls that are not kept (others are reported above already).
     if lower.iter().filter(|n| n.starts_with("xl/ctrlprops/")).count() > controls {
         out.losses.insert("Form and ActiveX controls");
     }
@@ -470,27 +468,28 @@ fn part_target<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, part: &str, rid: &s
     let mut x = xml(rels.as_bytes());
     let mut buf = Vec::new();
     loop {
-        match x.read_event_into(&mut buf) {
-            Ok(Event::Start(e) | Event::Empty(e)) if e.local_name().as_ref() == "Relationship" => {
-                if attr(&e, "Id").as_deref() == Some(rid) {
-                    let t = attr(&e, "Target")?;
-                    if let Some(abs) = t.strip_prefix('/') {
-                        return Some(abs.to_string());
-                    }
-                    let mut parts: Vec<&str> = dir.split('/').collect();
-                    for seg in t.split('/') {
-                        match seg {
-                            ".." => {
-                                parts.pop();
-                            }
-                            "." | "" => {}
-                            s => parts.push(s),
-                        }
-                    }
-                    return Some(parts.join("/"));
-                }
-            }
+        let ev = match x.read_event_into(&mut buf) {
             Ok(Event::Eof) | Err(_) => return None,
+            Ok(ev) => ev,
+        };
+        match ev {
+            Event::Start(e) | Event::Empty(e) if attr(&e, "Id").as_deref() == Some(rid) => {
+                let t = attr(&e, "Target")?;
+                if let Some(abs) = t.strip_prefix('/') {
+                    return Some(abs.to_string());
+                }
+                let mut parts: Vec<&str> = dir.split('/').collect();
+                for seg in t.split('/') {
+                    match seg {
+                        ".." => {
+                            parts.pop();
+                        }
+                        "." | "" => {}
+                        s => parts.push(s),
+                    }
+                }
+                return Some(parts.join("/"));
+            }
             _ => {}
         }
         buf.clear();
@@ -612,25 +611,28 @@ fn read_sheet_layout<R: BufRead>(r: R, palette_len: usize, rich: &HashMap<u32, A
                     let mut v = String::new();
                     loop {
                         buf.clear();
-                        match x.read_event_into(&mut buf) {
-                            Ok(Event::Start(e2)) if e2.local_name().as_ref() == "is" => {
+                        let ev = match x.read_event_into(&mut buf) {
+                            Ok(Event::Eof) | Err(_) => return l,
+                            Ok(ev) => ev,
+                        };
+                        match ev {
+                            Event::Start(e2) if e2.local_name().as_ref() == "is" => {
                                 if let Some(rt) = crate::rich::read_runs(&mut x, &mut buf) {
                                     l.rich.push((row, cell_col, Arc::new(rt)));
                                 }
                             }
-                            Ok(Event::Start(e2)) => {
+                            Event::Start(e2) => {
                                 depth += 1;
                                 in_v = e2.local_name().as_ref() == "v";
                             }
-                            Ok(Event::Text(t)) if in_v => v.push_str(&t),
-                            Ok(Event::End(_)) => {
+                            Event::Text(t) if in_v => v.push_str(&t),
+                            Event::End(_) => {
                                 in_v = false;
                                 depth -= 1;
                                 if depth == 0 {
                                     break;
                                 }
                             }
-                            Ok(Event::Eof) | Err(_) => return l,
                             _ => {}
                         }
                     }
@@ -990,5 +992,38 @@ mod tests {
 </sheetData></worksheet>"#;
         let l = read_sheet_layout(xml.as_bytes(), 10, &HashMap::new());
         assert_eq!(l.rows, vec![(0, Some(192.0), false), (2, Some(40.0), false)]);
+    }
+
+    #[test]
+    fn rich_cells_by_shared_string_and_inline() {
+        let rt = |t: &str| {
+            let run =
+                crate::rich::TextRun { text: t.into(), font: Some(crate::rich::RunFont { bold: true, ..Default::default() }) };
+            Arc::new(crate::rich::RichText::new(vec![run]).unwrap_or_else(|| panic!()))
+        };
+        let rich: HashMap<u32, Arc<crate::rich::RichText>> =
+            [(0, rt("zero")), (5, rt("five")), (10, rt("ten"))].into_iter().collect();
+        let xml = r#"<worksheet><sheetData><row r="1"><c r="A1" s="1"/><c r="B1" t="s"><v>0</v></c><c r="C1"><v>5</v></c><c r="D1" t="s"><f>1</f><v>0</v></c><c r="E1" t="s"><v>5</v></c><c r="F1" t="inlineStr"><is><r><rPr><i/></rPr><t>in</t></r></is></c></row></sheetData></worksheet>"#;
+        let l = read_sheet_layout(xml.as_bytes(), 10, &rich);
+        let cells: Vec<(u32, u32, String)> = l.rich.iter().map(|(r, c, t)| (*r, *c, t.text().to_string())).collect();
+        assert_eq!(cells, vec![(0, 1, "zero".into()), (0, 3, "zero".into()), (0, 4, "five".into()), (0, 5, "in".into())]);
+        // A cell cut off by the end of the file.
+        let l = read_sheet_layout(r#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0"#.as_bytes(), 10, &rich);
+        assert!(l.rich.is_empty());
+    }
+
+    #[test]
+    fn relationship_targets_are_resolved_from_the_part() {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        z.start_file("xl/worksheets/_rels/sheet1.xml.rels", zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(br#"<Relationships><Relationship Id="rId1" Target="../comments1.xml"/><Relationship Id="rId2" Target="../drawings/./vmlDrawing1.vml"/><Relationship Id="rId3" Target="/xl/x.vml"/></Relationships>"#).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(z.finish().unwrap().into_inner())).unwrap();
+        let mut t = |rid: &str| part_target(&mut zip, "xl/worksheets/sheet1.xml", rid);
+        assert_eq!(t("rId2").as_deref(), Some("xl/drawings/vmlDrawing1.vml"));
+        assert_eq!(t("rId1").as_deref(), Some("xl/comments1.xml"));
+        assert_eq!(t("rId3").as_deref(), Some("xl/x.vml"));
+        assert_eq!(t("rId4"), None);
+        assert_eq!(part_target(&mut zip, "xl/worksheets/sheet2.xml", "rId1"), None);
     }
 }

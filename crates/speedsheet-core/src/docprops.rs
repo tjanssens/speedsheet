@@ -51,8 +51,12 @@ fn elements(part: &str) -> (Vec<Simple>, Vec<Custom>) {
     let mut text = String::new();
     let mut prop: Option<String> = None;
     loop {
-        match x.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) => {
+        let ev = match x.read_event_into(&mut buf) {
+            Ok(Event::Eof) | Err(_) => break,
+            Ok(ev) => ev,
+        };
+        match ev {
+            Event::Start(e) => {
                 let n = e.local_name().as_ref().to_string();
                 if n == "property" {
                     prop = crate::layout::attr(&e, "name").map(|v| v.into_owned());
@@ -60,27 +64,23 @@ fn elements(part: &str) -> (Vec<Simple>, Vec<Custom>) {
                 stack.push(n);
                 text.clear();
             }
-            Ok(Event::Text(t)) => text.push_str(&t),
-            Ok(Event::GeneralRef(g)) => push_entity(&mut text, &g),
-            Ok(Event::End(_)) => {
+            Event::Text(t) => text.push_str(&t),
+            Event::GeneralRef(g) => push_entity(&mut text, &g),
+            Event::End(_) => {
                 let Some(n) = stack.pop() else { break };
-                let end_of_property = n == "property";
                 match stack.len() {
-                    // Children of the root: core and app properties.
-                    1 if n != "property" => simple.push((n, std::mem::take(&mut text))),
-                    // The value inside a custom <property>.
-                    2 if stack.last().is_some_and(|p| p == "property") => {
-                        if let Some(name) = prop.clone() {
-                            custom.push((name, n, std::mem::take(&mut text)));
+                    // Children of the root: core and app properties (and <property>, unused).
+                    1 => simple.push((n, std::mem::take(&mut text))),
+                    // The value inside a custom <property> (set at its start; only custom
+                    // properties have elements this deep).
+                    2 => {
+                        if let Some(name) = &prop {
+                            custom.push((name.clone(), n, std::mem::take(&mut text)));
                         }
                     }
                     _ => {}
                 }
-                if end_of_property {
-                    prop = None;
-                }
             }
-            Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }
         buf.clear();
@@ -175,5 +175,73 @@ mod tests {
         assert_eq!(c.len(), 4);
         let core = r#"<cp:coreProperties xmlns:cp="c" xmlns:dc="d"><dc:title>DPIA</dc:title><dc:creator>An</dc:creator></cp:coreProperties>"#;
         assert_eq!(elements(core).0, vec![("title".to_string(), "DPIA".to_string()), ("creator".to_string(), "An".to_string())]);
+    }
+
+    fn zip_of(parts: &[(&str, &str)]) -> zip::ZipArchive<std::io::Cursor<Vec<u8>>> {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, text) in parts {
+            z.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(text.as_bytes()).unwrap();
+        }
+        zip::ZipArchive::new(std::io::Cursor::new(z.finish().unwrap().into_inner())).unwrap()
+    }
+
+    #[test]
+    fn every_property_survives_a_save() {
+        let all = DocProps {
+            title: Some("T".into()),
+            subject: Some("S".into()),
+            author: Some("A".into()),
+            manager: Some("M".into()),
+            company: Some("C".into()),
+            category: Some("Cat".into()),
+            keywords: Some("K".into()),
+            comment: Some("D".into()),
+            status: Some("St".into()),
+            hyperlink_base: Some("https://x".into()),
+            custom: vec![
+                ("t".into(), PropValue::Text("x".into())),
+                ("i".into(), PropValue::Int(-4)),
+                ("n".into(), PropValue::Number(1.5)),
+                ("b".into(), PropValue::Bool(true)),
+                ("f".into(), PropValue::Bool(false)),
+                ("d".into(), PropValue::Date("2025-12-16T10:50:29Z".into())),
+            ],
+        };
+        let mut book = rust_xlsxwriter::Workbook::new();
+        book.add_worksheet();
+        book.set_properties(&all.to_xlsx());
+        let bytes = book.save_to_buffer().unwrap();
+        let back = read(&mut zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap());
+        assert_eq!(back, all);
+    }
+
+    #[test]
+    fn custom_values_of_other_writers() {
+        let custom = r#"<Properties><property name="one"><vt:bool>1</vt:bool></property><property name="zero"><vt:bool>0</vt:bool></property><property name="odd"><vt:i4>x</vt:i4></property><property name="r"><vt:r8>y</vt:r8></property><property name="u"><vt:ui2> 7 </vt:ui2></property><property name="v"><vt:vector><vt:lpwstr>a</vt:lpwstr></vt:vector></property></Properties>"#;
+        let p = read(&mut zip_of(&[
+            ("docProps/custom.xml", custom),
+            ("docProps/core.xml", "<c><title></title><subject>S</subject></c>"),
+        ]));
+        assert_eq!(
+            p.custom,
+            vec![
+                ("one".to_string(), PropValue::Bool(true)),
+                ("zero".to_string(), PropValue::Bool(false)),
+                ("odd".to_string(), PropValue::Text("x".into())),
+                ("r".to_string(), PropValue::Text("y".into())),
+                ("u".to_string(), PropValue::Int(7)),
+                ("v".to_string(), PropValue::Text("a".into())),
+            ]
+        );
+        assert_eq!((p.title, p.subject), (None, Some("S".to_string())));
+        // A bad date is kept as text.
+        let d = DocProps { custom: vec![("d".into(), PropValue::Date("gisteren".into()))], ..DocProps::default() };
+        let mut book = rust_xlsxwriter::Workbook::new();
+        book.add_worksheet();
+        book.set_properties(&d.to_xlsx());
+        let back = read(&mut zip::ZipArchive::new(std::io::Cursor::new(book.save_to_buffer().unwrap())).unwrap());
+        assert_eq!(back.custom, vec![("d".to_string(), PropValue::Text("gisteren".into()))]);
     }
 }

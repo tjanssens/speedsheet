@@ -73,9 +73,8 @@ impl PageReader {
                 };
                 // Excel's defaults ("Normal" margins).
                 let v = [m("left", 0.7), m("right", 0.7), m("top", 0.75), m("bottom", 0.75), m("header", 0.3), m("footer", 0.3)];
-                let default = [0.7, 0.7, 0.75, 0.75, 0.3, 0.3];
-                let same = v.iter().zip(default).all(|(a, b)| (a - b).abs() < 1e-6);
-                p.margins = (!same).then_some(v);
+                // Parsed from the same decimal text, so exactly equal.
+                p.margins = (v != [0.7, 0.7, 0.75, 0.75, 0.3, 0.3]).then_some(v);
             }
             _ => return false,
         }
@@ -130,5 +129,70 @@ impl PageSetup {
         if let Some(n) = self.first_page {
             ws.set_print_first_page_number(n);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(elements: &str) -> (PageSetup, Option<u32>) {
+        let mut r = PageReader::default();
+        let mut x = quick_xml::Reader::from_str(elements);
+        while let Ok(quick_xml::events::Event::Empty(e)) = x.read_event() {
+            let name = e.local_name().as_ref().to_string();
+            assert!(r.element(&name, &e), "{name}");
+        }
+        r.finish()
+    }
+
+    #[test]
+    fn page_setup_values() {
+        let (p, tab) = read(
+            r#"<pageSetup orientation="landscape" paperSize="9" scale="55" pageOrder="overThenDown" blackAndWhite="1" useFirstPageNumber="1" firstPageNumber="3"/><tabColor rgb="FF00B050"/>"#,
+        );
+        assert_eq!(
+            p,
+            PageSetup {
+                landscape: true,
+                paper: Some(9),
+                scale: Some(55),
+                black_and_white: true,
+                over_then_down: true,
+                first_page: Some(3),
+                ..PageSetup::default()
+            }
+        );
+        assert_eq!(tab, Some(0x00B050));
+        // Excel's defaults are not stored.
+        let (p, _) =
+            read(r#"<pageSetup orientation="portrait" paperSize="1" scale="100" pageOrder="downThenOver" firstPageNumber="3"/>"#);
+        assert_eq!(p, PageSetup::default());
+        assert_eq!(read(r#"<pageSetup scale="1000"/>"#).0.scale, Some(400));
+    }
+
+    #[test]
+    fn margins_other_than_the_default() {
+        let m = |attrs: &str| read(&format!("<pageMargins {attrs}/>")).0.margins;
+        assert_eq!(m(r#"left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3""#), None);
+        assert_eq!(m(""), None);
+        assert_eq!(m(r#"left="0.25""#), Some([0.25, 0.7, 0.75, 0.75, 0.3, 0.3]));
+        assert_eq!(m(r#"left="0.7000001""#), Some([0.7000001, 0.7, 0.75, 0.75, 0.3, 0.3]));
+        // Negative or not a number: the default.
+        assert_eq!(m(r#"left="-1" top="NaN" bottom="x""#), None);
+    }
+
+    #[test]
+    fn fit_to_page_replaces_the_scale() {
+        let (p, _) = read(r#"<pageSetUpPr fitToPage="1"/><pageSetup scale="55" fitToHeight="0"/>"#);
+        assert_eq!((p.fit, p.scale), (Some((1, 0)), None));
+        let (p, _) = read(r#"<pageSetUpPr fitToPage="0"/><pageSetup scale="55" fitToHeight="0"/>"#);
+        assert_eq!((p.fit, p.scale), (None, Some(55)));
+        let (p, _) = read(r#"<printOptions horizontalCentered="1" verticalCentered="1" gridLines="1" headings="1"/>"#);
+        assert!(p.center_h && p.center_v && p.gridlines && p.headings);
+        let mut r = PageReader::default();
+        let mut x = quick_xml::Reader::from_str("<cols/>");
+        let Ok(quick_xml::events::Event::Empty(e)) = x.read_event() else { panic!() };
+        assert!(!r.element("cols", &e));
     }
 }

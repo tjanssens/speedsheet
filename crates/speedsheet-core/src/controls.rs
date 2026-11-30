@@ -76,8 +76,12 @@ pub(crate) fn read_vml(vml: &str) -> VmlControls {
     let mut checked = 0u8;
     let mut link: Option<String> = None;
     loop {
-        match x.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) => match e.local_name().as_ref() {
+        let ev = match x.read_event_into(&mut buf) {
+            Ok(Event::Eof) | Err(_) => break,
+            Ok(ev) => ev,
+        };
+        match ev {
+            Event::Start(e) => match e.local_name().as_ref() {
                 "shape" => {
                     kind = None;
                     label.clear();
@@ -86,33 +90,37 @@ pub(crate) fn read_vml(vml: &str) -> VmlControls {
                     link = None;
                 }
                 "textbox" => in_textbox = true,
-                "br" if in_textbox => label.push('\n'),
+                "br" => {
+                    if in_textbox {
+                        label.push('\n');
+                    }
+                }
                 "ClientData" => kind = attr(&e, "ObjectType").map(|v| v.into_owned()),
                 "Anchor" => field = Some("anchor"),
                 "Checked" => field = Some("checked"),
                 "FmlaLink" => field = Some("link"),
                 _ => {}
             },
-            Ok(Event::Empty(e)) => {
-                if e.local_name().as_ref() == "br" && in_textbox {
+            Event::Empty(e) => {
+                if in_textbox && e.local_name().as_ref() == "br" {
                     label.push('\n');
                 }
             }
-            Ok(Event::Text(t)) => {
+            Event::Text(t) => {
                 if field.is_some() {
                     text.push_str(&t);
                 } else if in_textbox {
                     label.push_str(&t);
                 }
             }
-            Ok(Event::GeneralRef(g)) => {
+            Event::GeneralRef(g) => {
                 if field.is_some() {
                     push_entity(&mut text, &g);
                 } else if in_textbox {
                     push_entity(&mut label, &g);
                 }
             }
-            Ok(Event::End(e)) => match e.local_name().as_ref() {
+            Event::End(e) => match e.local_name().as_ref() {
                 "textbox" => in_textbox = false,
                 "Anchor" | "Checked" | "FmlaLink" => {
                     let v = std::mem::take(&mut text);
@@ -142,7 +150,6 @@ pub(crate) fn read_vml(vml: &str) -> VmlControls {
                 }
                 _ => {}
             },
-            Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }
         buf.clear();
@@ -160,8 +167,12 @@ pub(crate) fn drawing_has_shapes(xml_text: &str) -> bool {
     let mut twin = false;
     let mut fallback = 0usize;
     loop {
-        match x.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) => {
+        let ev = match x.read_event_into(&mut buf) {
+            Ok(Event::Eof) | Err(_) => return false,
+            Ok(ev) => ev,
+        };
+        match ev {
+            Event::Start(e) => {
                 let n = e.local_name();
                 match n.as_ref() {
                     "Fallback" => fallback += 1,
@@ -175,13 +186,14 @@ pub(crate) fn drawing_has_shapes(xml_text: &str) -> bool {
                     _ => {}
                 }
             }
-            Ok(Event::Empty(e)) => match e.local_name().as_ref() {
+            Event::Empty(e) => match e.local_name().as_ref() {
                 _ if fallback > 0 => {}
-                "compatExt" if sp_depth > 0 => twin = true,
+                // Only read at the end of an <sp>, and reset at its start.
+                "compatExt" => twin = true,
                 "pic" | "graphicFrame" | "cxnSp" | "sp" => return true,
                 _ => {}
             },
-            Ok(Event::End(e)) => match e.local_name().as_ref() {
+            Event::End(e) => match e.local_name().as_ref() {
                 "Fallback" => fallback = fallback.saturating_sub(1),
                 _ if fallback > 0 => {}
                 _ if sp_depth > 0 => {
@@ -192,7 +204,6 @@ pub(crate) fn drawing_has_shapes(xml_text: &str) -> bool {
                 }
                 _ => {}
             },
-            Ok(Event::Eof) | Err(_) => return false,
             _ => {}
         }
         buf.clear();
@@ -310,16 +321,20 @@ fn insert_legacy_drawing(sheet: &str, rid: &str) -> Option<String> {
     Some(out)
 }
 
+/// The number a text starts with.
+fn number_at(s: &str) -> Option<usize> {
+    let end = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    s.get(..end)?.parse().ok()
+}
+
 /// Add a relationship to a .rels part (or make the part), returning it and the new id.
 fn add_relationship(rels: Option<&str>, target: &str) -> (String, String) {
     let base = rels.unwrap_or(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
          <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>",
     );
-    let mut n = 1;
-    while base.contains(&format!("Id=\"rId{n}\"")) {
-        n += 1;
-    }
+    // One past the highest "rIdN" in use.
+    let n = base.match_indices("Id=\"rId").filter_map(|(at, m)| number_at(base.get(at + m.len()..)?)).max().unwrap_or(0) + 1;
     let id = format!("rId{n}");
     let rel = format!("<Relationship Id=\"{id}\" Type=\"{VML_REL}\" Target=\"{target}\"/>");
     let out = match base.rfind("</Relationships>") {
@@ -348,13 +363,10 @@ pub fn add_vml_drawings(package: &[u8], drawings: &[(usize, String)]) -> Result<
     };
     // New and changed parts by name.
     let mut replaced: Vec<(String, String)> = Vec::new();
-    let mut k = 1;
-    for (sheet_no, vml) in drawings {
-        while names.contains(&format!("xl/drawings/vmlDrawing{k}.vml")) {
-            k += 1;
-        }
+    // Numbered after the VML drawings already there (of notes).
+    let first = names.iter().filter_map(|n| number_at(n.strip_prefix("xl/drawings/vmlDrawing")?)).max().unwrap_or(0) + 1;
+    for (k, (sheet_no, vml)) in (first..).zip(drawings) {
         let vml_name = format!("xl/drawings/vmlDrawing{k}.vml");
-        k += 1;
         let sheet_name = format!("xl/worksheets/sheet{sheet_no}.xml");
         let rels_name = format!("xl/worksheets/_rels/sheet{sheet_no}.xml.rels");
         let sheet = read(&mut zin, &sheet_name)?.ok_or_else(|| Error::Write(format!("{sheet_name} missing")))?;
@@ -489,5 +501,133 @@ mod tests {
         );
         assert_eq!(id, "rId2");
         assert!(rels.ends_with(r#"Target="../drawings/vmlDrawing1.vml"/></Relationships>"#));
+    }
+
+    #[test]
+    fn anchors_out_of_range_are_refused() {
+        let ok = parse_anchor("1, 2, 3, 4, 5, 6, 7, 8");
+        assert_eq!(ok.map(|(f, t)| (f.col, f.dx, f.row, f.dy, t.col, t.dx, t.row, t.dy)), Some((1, 2.0, 3, 4.0, 5, 6.0, 7, 8.0)));
+        assert_eq!(parse_anchor("1, 2, 3, 4, 5, 6, 7"), None);
+        assert_eq!(parse_anchor("1, NaN, 3, 4, 5, 6, 7, 8"), None);
+        assert_eq!(parse_anchor("-1, 0, 0, 0, 0, 0, 0, 0"), None);
+        let last = crate::MAX_COLS - 1;
+        assert!(parse_anchor(&format!("{last}, 0, 0, 0, {last}, 0, 0, 0")).is_some());
+        assert_eq!(parse_anchor(&format!("{}, 0, 0, 0, 0, 0, 0, 0", crate::MAX_COLS)), None);
+        assert_eq!(parse_anchor(&format!("0, 0, {}, 0, 0, 0, 0, 0", crate::MAX_ROWS)), None);
+    }
+
+    #[test]
+    fn labels_keep_line_breaks_only_inside_the_text_box() {
+        let vml = r#"<xml><v:shape><v:textbox><div>A<br/>B<i/>C<br></br>D</div></v:textbox>
+<x:ClientData ObjectType="Checkbox"><x:Anchor>0, 0, 0, 0, 1, 0, 1, 0</x:Anchor><x:Checked>2</x:Checked></x:ClientData></v:shape>
+<v:shape><v:textbox>X</v:textbox><x:ClientData ObjectType="Checkbox"><x:Anchor>bad</x:Anchor></x:ClientData></v:shape>
+<v:shape><x:ClientData ObjectType="Checkbox"><x:Anchor>0, 0, 0, 0, 1, 0, 1, 0</x:Anchor><x:Checked>7</x:Checked></x:ClientData></v:shape></xml>"#;
+        let c = read_vml(vml);
+        // A check box whose position cannot be read is not shown, and counted as not kept.
+        assert_eq!(c.others, 1);
+        assert_eq!(c.checkboxes.len(), 2);
+        assert_eq!((c.checkboxes[0].label.as_str(), c.checkboxes[0].checked), ("A\nBC\nD", 2));
+        assert_eq!((c.checkboxes[1].label.as_str(), c.checkboxes[1].checked), ("", 2));
+    }
+
+    #[test]
+    fn shapes_in_fallbacks_and_control_twins_do_not_count() {
+        let twin = r#"<xdr:sp><xdr:spPr><a:xfrm></a:xfrm></xdr:spPr><xdr:nvSpPr><xdr:cNvPr id="1"><a:ext><a14:compatExt spid="s"/></a:ext></xdr:cNvPr></xdr:nvSpPr><xdr:sp></xdr:sp></xdr:sp>"#;
+        let text_box = r#"<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="2"/></xdr:nvSpPr></xdr:sp>"#;
+        let has = |body: &str| drawing_has_shapes(&format!("<xdr:wsDr><xdr:twoCellAnchor>{body}</xdr:twoCellAnchor></xdr:wsDr>"));
+        assert!(!has(twin));
+        assert!(has(text_box));
+        assert!(has(&format!("{twin}{text_box}")));
+        assert!(!has(""));
+        for shape in ["pic", "graphicFrame", "cxnSp", "sp"] {
+            assert!(has(&format!("<xdr:{shape}/>")), "{shape}");
+            let fallback = format!("<mc:AlternateContent><mc:Choice>{twin}</mc:Choice><mc:Fallback><xdr:{shape}/><xdr:{shape}><a:b/></xdr:{shape}></mc:Fallback></mc:AlternateContent>");
+            assert!(!has(&fallback), "{shape} in a fallback");
+            assert!(has(&format!("{fallback}<xdr:{shape}/>")), "{shape} after a fallback");
+        }
+        for shape in ["pic", "graphicFrame", "cxnSp"] {
+            assert!(has(&format!("<xdr:{shape}><a:b/></xdr:{shape}>")), "{shape}");
+        }
+    }
+
+    #[test]
+    fn written_shapes_are_placed_by_their_anchor() {
+        let b = Checkbox {
+            from: Anchor { row: 2, col: 3, dx: 20.0, dy: 4.0 },
+            to: Anchor { row: 2, col: 4, dx: 24.0, dy: 40.0 },
+            ..Checkbox::default()
+        };
+        let vml = write_vml(&[(b, 0)], &[1], 1025, &|c| c as f32 * 64.0, &|r| r as f32 * 20.0);
+        // Points: (3 * 64 + 20) * 0.75 = 159, (2 * 20 + 4) * 0.75 = 33, to (4 * 64 + 24) * 0.75 = 210
+        // and (2 * 20 + 40) * 0.75 = 60.
+        assert!(vml.contains("margin-left:159.0pt;margin-top:33.0pt;width:51.0pt;height:27.0pt"), "{vml}");
+        assert!(!vml.contains("Checked"));
+    }
+
+    fn package(note: bool) -> Vec<u8> {
+        let mut book = rust_xlsxwriter::Workbook::new();
+        for i in 0..2 {
+            let ws = book.add_worksheet();
+            if i == 0 && note {
+                ws.insert_note(0, 0, &rust_xlsxwriter::Note::new("n")).unwrap();
+            }
+        }
+        book.save_to_buffer().unwrap()
+    }
+
+    fn parts(package: &[u8]) -> Vec<(String, String)> {
+        let mut zip = zip::ZipArchive::new(Cursor::new(package)).unwrap();
+        (0..zip.len())
+            .map(|i| {
+                let mut f = zip.by_index(i).unwrap();
+                let mut s = String::new();
+                f.read_to_string(&mut s).unwrap();
+                (f.name().unwrap().to_string(), s)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn vml_drawings_are_added_after_the_ones_of_notes() {
+        let part =
+            |p: &[(String, String)], name: &str| p.iter().find(|(n, _)| n == name).map(|(_, t)| t.clone()).unwrap_or_default();
+        let out = add_vml_drawings(&package(false), &[(1, "<a/>".into()), (2, "<b/>".into())]).unwrap();
+        let p = parts(&out);
+        assert_eq!(
+            (part(&p, "xl/drawings/vmlDrawing1.vml"), part(&p, "xl/drawings/vmlDrawing2.vml")),
+            ("<a/>".into(), "<b/>".into())
+        );
+        assert_eq!(part(&p, "[Content_Types].xml").matches("Extension=\"vml\"").count(), 1);
+        assert!(part(&p, "xl/worksheets/_rels/sheet2.xml.rels").contains(r#"Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing" Target="../drawings/vmlDrawing2.vml""#));
+        assert!(part(&p, "xl/worksheets/sheet1.xml").contains(r#"<legacyDrawing r:id="rId1"/>"#));
+
+        let with_note = package(true);
+        let before = parts(&with_note);
+        let out = add_vml_drawings(&with_note, &[(1, "<a/>".into())]).unwrap();
+        let p = parts(&out);
+        assert_eq!(p.len(), before.len() + 1);
+        assert_eq!(part(&p, "xl/drawings/vmlDrawing2.vml"), "<a/>");
+        assert_eq!(part(&p, "xl/drawings/vmlDrawing1.vml"), part(&before, "xl/drawings/vmlDrawing1.vml"));
+        assert_eq!(part(&p, "[Content_Types].xml").matches("Extension=\"vml\"").count(), 1);
+        let rels = part(&p, "xl/worksheets/_rels/sheet1.xml.rels");
+        assert!(rels.contains(r#"Target="../drawings/vmlDrawing2.vml""#), "{rels}");
+        assert_eq!(
+            rels.matches("Id=\"rId").count(),
+            part(&before, "xl/worksheets/_rels/sheet1.xml.rels").matches("Id=\"rId").count() + 1
+        );
+        assert!(add_vml_drawings(&with_note, &[(3, "<c/>".into())]).is_err());
+    }
+
+    #[test]
+    fn relationship_ids_follow_the_highest() {
+        let (rels, id) = add_relationship(
+            Some(r#"<Relationships><Relationship Id="rId9" Target="x"/><Relationship Id="rId10" Target="y"/></Relationships>"#),
+            "t",
+        );
+        assert_eq!(id, "rId11");
+        assert!(rels.contains(r#"<Relationship Id="rId11" "#));
+        assert_eq!(add_relationship(None, "t").1, "rId1");
+        assert_eq!(number_at("12ab"), Some(12));
+        assert_eq!(number_at("ab"), None);
     }
 }
