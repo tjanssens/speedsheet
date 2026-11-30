@@ -536,6 +536,10 @@ mod tests {
         let text_box = r#"<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="2"/></xdr:nvSpPr></xdr:sp>"#;
         let has = |body: &str| drawing_has_shapes(&format!("<xdr:wsDr><xdr:twoCellAnchor>{body}</xdr:twoCellAnchor></xdr:wsDr>"));
         assert!(!has(twin));
+        // Elements that end inside a fallback do not count either.
+        assert!(!has(
+            r#"<xdr:sp><mc:AlternateContent><mc:Fallback><a:x></a:x></mc:Fallback></mc:AlternateContent><a14:compatExt/></xdr:sp>"#
+        ));
         assert!(has(text_box));
         assert!(has(&format!("{twin}{text_box}")));
         assert!(!has(""));
