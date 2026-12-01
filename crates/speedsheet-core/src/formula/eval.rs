@@ -3,9 +3,10 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-use super::parser::{Expr, RefTok};
+use super::parser::{parse, sheet_prefix, Expr, RefTok};
 use super::MAX_NAME_DEPTH;
 use crate::value::{compare_text, format_date, format_number, serial_to_ymd, ymd_to_serial, CellError, Value};
+use crate::{col_name, MAX_COLS, MAX_ROWS};
 
 /// What the evaluator needs from a workbook.
 pub trait Context {
@@ -233,7 +234,56 @@ impl<'c, C: Context> Evaluator<'c, C> {
         }
     }
 
+    /// OFFSET and INDIRECT: functions that return a reference rather than a value.
+    fn reference_fn(&mut self, name: &str, args: &[Expr]) -> R<Ev> {
+        if name == "OFFSET" {
+            if !(3..=5).contains(&args.len()) {
+                return Err(CellError::Value);
+            }
+            let base = self.range_arg(&args[0])?;
+            let dr = self.num_arg(&args[1])?.trunc();
+            let dc = self.num_arg(&args[2])?.trunc();
+            let h = match args.get(3) {
+                None | Some(Expr::Missing) => base.rows() as f64,
+                Some(e) => self.num_arg(e)?.trunc(),
+            };
+            let w = match args.get(4) {
+                None | Some(Expr::Missing) => base.cols() as f64,
+                Some(e) => self.num_arg(e)?.trunc(),
+            };
+            let (r0, c0) = (base.r0 as f64 + dr, base.c0 as f64 + dc);
+            let (r1, c1) = (r0 + h - 1.0, c0 + w - 1.0);
+            if h < 1.0 || w < 1.0 || r0 < 0.0 || c0 < 0.0 || r1 >= MAX_ROWS as f64 || c1 >= MAX_COLS as f64 {
+                return Err(CellError::Ref);
+            }
+            return Ok(Ev::R(Rng { sheet: base.sheet, r0: r0 as u32, c0: c0 as u32, r1: r1 as u32, c1: c1 as u32 }));
+        }
+        // INDIRECT(ref_text, [a1]); only A1-style text.
+        if !(1..=2).contains(&args.len()) {
+            return Err(CellError::Value);
+        }
+        let text = self.text_arg(&args[0])?;
+        let a1 = match args.get(1) {
+            None | Some(Expr::Missing) => true,
+            Some(e) => self.scalar(e).as_bool()?,
+        };
+        if !a1 {
+            return Err(CellError::Ref);
+        }
+        match parse(text.trim()) {
+            Ok(Expr::Ref(r)) => Ok(Ev::R(self.resolve(&r)?)),
+            Ok(Expr::Name(n)) => match self.ctx.name_expr(&n, self.sheet).as_deref() {
+                Some(Expr::Ref(r)) => Ok(Ev::R(self.resolve(r)?)),
+                _ => Err(CellError::Ref),
+            },
+            _ => Err(CellError::Ref),
+        }
+    }
+
     fn call(&mut self, name: &str, args: &[Expr]) -> Ev {
+        if matches!(name, "OFFSET" | "INDIRECT") {
+            return self.reference_fn(name, args).unwrap_or_else(|e| Ev::V(Value::Error(e)));
+        }
         let res: R<Value> = (|| -> R<Value> {
             let argc = args.len();
             let need = |min: usize, max: usize| -> R<()> {
@@ -261,6 +311,27 @@ impl<'c, C: Context> Evaluator<'c, C> {
                     for pair in args.chunks(2) {
                         if pair.len() == 2 && self.scalar(&pair[0]).as_bool()? {
                             return Ok(self.scalar(&pair[1]));
+                        }
+                    }
+                    Value::Error(CellError::NA)
+                }
+                "SWITCH" => {
+                    if argc < 3 {
+                        return Err(CellError::Value);
+                    }
+                    let key = self.scalar(&args[0]);
+                    if let Value::Error(e) = key {
+                        return Err(e);
+                    }
+                    for pair in args[1..].chunks(2) {
+                        match pair {
+                            [case, result] => {
+                                if compare(&key, &self.scalar(case))? == Ordering::Equal {
+                                    return Ok(self.scalar(result));
+                                }
+                            }
+                            [default] => return Ok(self.scalar(default)),
+                            _ => {}
                         }
                     }
                     Value::Error(CellError::NA)
@@ -412,6 +483,33 @@ impl<'c, C: Context> Evaluator<'c, C> {
                     }
                     v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
                     num(if name == "SMALL" { v[k - 1] } else { v[v.len() - k] })
+                }
+                "RANK" | "RANK.EQ" | "RANK.AVG" => {
+                    need(2, 3)?;
+                    let n = self.num_arg(&args[0])?;
+                    let v = self.collect_numbers(&args[1..2])?;
+                    let ascending = self.opt_num(args, 2, 0.0)? != 0.0;
+                    let before = v.iter().filter(|x| if ascending { **x < n } else { **x > n }).count();
+                    let ties = v.iter().filter(|x| **x == n).count();
+                    if ties == 0 {
+                        return Err(CellError::NA);
+                    }
+                    let extra = if name == "RANK.AVG" { (ties - 1) as f64 / 2.0 } else { 0.0 };
+                    num(before as f64 + 1.0 + extra)
+                }
+                "PERCENTILE" | "PERCENTILE.INC" | "QUARTILE" | "QUARTILE.INC" => {
+                    need(2, 2)?;
+                    let mut v = self.collect_numbers(&args[..1])?;
+                    let k = self.num_arg(&args[1])?;
+                    let k = if name.starts_with("QUARTILE") { k.trunc() / 4.0 } else { k };
+                    if v.is_empty() || !(0.0..=1.0).contains(&k) {
+                        return Err(CellError::Num);
+                    }
+                    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+                    let h = (v.len() - 1) as f64 * k;
+                    let lo = h.floor() as usize;
+                    let hi = (lo + 1).min(v.len() - 1);
+                    num(v[lo] + (h - lo as f64) * (v[hi] - v[lo]))
                 }
                 "SUMPRODUCT" => {
                     let mut ranges = Vec::new();
@@ -692,7 +790,53 @@ impl<'c, C: Context> Evaluator<'c, C> {
                     Value::Bool(self.text_arg(&args[0])? == self.text_arg(&args[1])?)
                 }
 
+                "HYPERLINK" => {
+                    need(1, 2)?;
+                    match args.get(1) {
+                        Some(e) if !matches!(e, Expr::Missing) => self.scalar(e),
+                        _ => Value::text(self.text_arg(&args[0])?),
+                    }
+                }
+
                 // ---- Info
+                "N" => match self.scalar(one(args)?) {
+                    Value::Number(n) | Value::Date(n) => Value::Number(n),
+                    Value::Bool(b) => Value::Number(b as u8 as f64),
+                    Value::Error(e) => return Err(e),
+                    _ => Value::Number(0.0),
+                },
+                "ADDRESS" => {
+                    need(2, 5)?;
+                    let row = self.num_arg(&args[0])?.trunc();
+                    let col = self.num_arg(&args[1])?.trunc();
+                    let abs = self.opt_num(args, 2, 1.0)?.trunc();
+                    let a1 = match args.get(3) {
+                        None | Some(Expr::Missing) => true,
+                        Some(e) => self.scalar(e).as_bool()?,
+                    };
+                    if !(1.0..=MAX_ROWS as f64).contains(&row)
+                        || !(1.0..=MAX_COLS as f64).contains(&col)
+                        || !(1.0..=4.0).contains(&abs)
+                    {
+                        return Err(CellError::Value);
+                    }
+                    let (abs_row, abs_col) = (abs == 1.0 || abs == 2.0, abs == 1.0 || abs == 3.0);
+                    let (row, col) = (row as u32, col as u32);
+                    let cell = if a1 {
+                        let d = |abs: bool| if abs { "$" } else { "" };
+                        format!("{}{}{}{}", d(abs_col), col_name(col as usize - 1), d(abs_row), row)
+                    } else {
+                        let part = |abs: bool, n: u32| if abs { n.to_string() } else { format!("[{n}]") };
+                        format!("R{}C{}", part(abs_row, row), part(abs_col, col))
+                    };
+                    match args.get(4) {
+                        None | Some(Expr::Missing) => Value::text(cell),
+                        Some(e) => {
+                            let sheet = self.text_arg(e)?;
+                            Value::text(format!("{}{cell}", sheet_prefix(&sheet)))
+                        }
+                    }
+                }
                 "ISBLANK" => Value::Bool(self.scalar(one(args)?).is_empty()),
                 "ISNUMBER" => Value::Bool(matches!(self.scalar(one(args)?), Value::Number(_) | Value::Date(_))),
                 "ISTEXT" => Value::Bool(matches!(self.scalar(one(args)?), Value::Text(_))),
@@ -757,6 +901,96 @@ impl<'c, C: Context> Evaluator<'c, C> {
                 "DAYS" => {
                     need(2, 2)?;
                     num(self.num_arg(&args[0])?.floor() - self.num_arg(&args[1])?.floor())
+                }
+
+                "TIME" => {
+                    need(3, 3)?;
+                    let h = self.num_arg(&args[0])?.trunc();
+                    let m = self.num_arg(&args[1])?.trunc();
+                    let sec = self.num_arg(&args[2])?.trunc();
+                    let total = h * 3600.0 + m * 60.0 + sec;
+                    if !(0.0..=2.0e9).contains(&total) {
+                        return Err(CellError::Num);
+                    }
+                    Value::Date(total.rem_euclid(86400.0) / 86400.0)
+                }
+                "EDATE" | "EOMONTH" => {
+                    need(2, 2)?;
+                    let start = self.num_arg(&args[0])?;
+                    let months = self.num_arg(&args[1])?.trunc();
+                    if !(0.0..=MAX_DATE).contains(&start) || months.abs() > 120_000.0 {
+                        return Err(CellError::Num);
+                    }
+                    let (y, m, d) = serial_to_ymd(start);
+                    let m = m as i64 + months as i64;
+                    let serial = if name == "EOMONTH" {
+                        ymd_to_serial(y, m + 1, 1) - 1.0
+                    } else {
+                        ymd_to_serial(y, m, (d as i64).min(days_in_month(y, m)))
+                    };
+                    if !(0.0..=MAX_DATE).contains(&serial) {
+                        return Err(CellError::Num);
+                    }
+                    // A plain number, like Excel: the cell's format shows it as a date.
+                    Value::Number(serial)
+                }
+                "DATEDIF" => {
+                    need(3, 3)?;
+                    let s = self.num_arg(&args[0])?.floor();
+                    let e = self.num_arg(&args[1])?.floor();
+                    let unit = self.text_arg(&args[2])?.to_ascii_uppercase();
+                    if s > e || !(0.0..=MAX_DATE).contains(&s) || e > MAX_DATE {
+                        return Err(CellError::Num);
+                    }
+                    let (y1, m1, d1) = serial_to_ymd(s);
+                    let (y2, m2, d2) = serial_to_ymd(e);
+                    let months = (y2 - y1) * 12 + (m2 as i64 - m1 as i64) - i64::from(d2 < d1);
+                    Value::Number(match unit.as_str() {
+                        "D" => e - s,
+                        "M" => months as f64,
+                        "Y" => (months / 12) as f64,
+                        "YM" => (months % 12) as f64,
+                        "MD" if d2 >= d1 => (d2 - d1) as f64,
+                        "MD" => (days_in_month(y2, m2 as i64 - 1) - d1 as i64 + d2 as i64) as f64,
+                        "YD" => {
+                            let same_year = ymd_to_serial(y2, m1 as i64, d1 as i64);
+                            e - if same_year > e { ymd_to_serial(y2 - 1, m1 as i64, d1 as i64) } else { same_year }
+                        }
+                        _ => return Err(CellError::Num),
+                    })
+                }
+                "NETWORKDAYS" => {
+                    need(2, 3)?;
+                    let a = self.num_arg(&args[0])?.floor();
+                    let b = self.num_arg(&args[1])?.floor();
+                    if !(0.0..=MAX_DATE).contains(&a) || !(0.0..=MAX_DATE).contains(&b) {
+                        return Err(CellError::Num);
+                    }
+                    let mut holidays = self.collect_numbers(&args[2..])?;
+                    holidays.iter_mut().for_each(|h| *h = h.floor());
+                    holidays.sort_by(|x, y| x.partial_cmp(y).unwrap_or(Ordering::Equal));
+                    holidays.dedup();
+                    let (lo, hi) = (a.min(b) as i64, a.max(b) as i64);
+                    let off = holidays.iter().filter(|h| (lo as f64..=hi as f64).contains(*h) && is_weekday(**h as i64)).count();
+                    let n = weekdays(lo, hi) - off as i64;
+                    Value::Number(if a > b { -n } else { n } as f64)
+                }
+                "PMT" => {
+                    need(3, 5)?;
+                    let rate = self.num_arg(&args[0])?;
+                    let nper = self.num_arg(&args[1])?;
+                    let pv = self.num_arg(&args[2])?;
+                    let fv = self.opt_num(args, 3, 0.0)?;
+                    let due = if self.opt_num(args, 4, 0.0)? != 0.0 { 1.0 } else { 0.0 };
+                    if nper == 0.0 {
+                        return Err(CellError::Num);
+                    }
+                    if rate == 0.0 {
+                        num(-(pv + fv) / nper)
+                    } else {
+                        let g = (1.0 + rate).powf(nper);
+                        num(-(rate * (pv * g + fv)) / ((1.0 + rate * due) * (g - 1.0)))
+                    }
                 }
 
                 // ---- Lookup
@@ -975,6 +1209,25 @@ impl<'c, C: Context> Evaluator<'c, C> {
             }
         })
     }
+}
+
+/// 9999-12-31, the last date Excel knows.
+const MAX_DATE: f64 = 2_958_465.0;
+
+/// Days in month `m` of year `y`; months outside 1..=12 roll into other years.
+fn days_in_month(y: i64, m: i64) -> i64 {
+    (ymd_to_serial(y, m + 1, 1) - ymd_to_serial(y, m, 1)) as i64
+}
+
+/// Monday to Friday. Serial 1 is a Sunday.
+fn is_weekday(serial: i64) -> bool {
+    !matches!(serial.rem_euclid(7), 0 | 1)
+}
+
+/// Number of Monday-to-Friday days from `lo` to `hi`, both included.
+fn weekdays(lo: i64, hi: i64) -> i64 {
+    let weeks = (hi - lo + 1) / 7;
+    weeks * 5 + (lo + weeks * 7..=hi).filter(|d| is_weekday(*d)).count() as i64
 }
 
 fn one(args: &[Expr]) -> R<&Expr> {

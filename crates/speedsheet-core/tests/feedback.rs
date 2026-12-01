@@ -501,3 +501,118 @@ fn coloring_stops_at_the_sheet_edge() {
     wb.format(0, 0, 0, 0, 0, FormatChange::Fill(None)).unwrap();
     assert!(!wb.can_undo());
 }
+
+// ---- #23: common Excel functions recalculate instead of turning into #NAME?.
+
+#[test]
+fn common_excel_functions_recalculate() {
+    let col: Vec<Vec<String>> = [
+        "31/01/2026",
+        "=EDATE(B1,1)",
+        "=EOMONTH(B1,0)",
+        "=TIME(8,30,0)",
+        "=PMT(0.05/12,360,200000)",
+        "=SUM(OFFSET(B1,0,0,1,1))",
+        "=INDIRECT(\"B1\")",
+        "=SWITCH(2,1,\"a\",2,\"b\")",
+        "=NETWORKDAYS(B1,B1+30)",
+        "=DATEDIF(B1,DATE(2027,1,1),\"m\")",
+        "=RANK(B1,B1:B1)",
+    ]
+    .iter()
+    .map(|s| vec![s.to_string()])
+    .collect();
+    let mut wb = Workbook::new();
+    wb.set_inputs(0, 0, 1, &col).unwrap();
+    set(&mut wb, 0, 0, 1, "28/02/2026");
+    let date = |r| wb.sheets[0].value(r, 1).as_number().unwrap();
+    let ymd = |r| speedsheet_core::value::serial_to_ymd(date(r));
+    assert_eq!(ymd(1), (2026, 3, 28), "EDATE");
+    assert_eq!(ymd(2), (2026, 2, 28), "EOMONTH");
+    assert!((date(3) - 8.5 / 24.0).abs() < 1e-12, "TIME");
+    assert_eq!(format!("{:.2}", date(4)), "-1073.64", "PMT");
+    assert_eq!(ymd(5), (2026, 2, 28), "OFFSET");
+    assert_eq!(ymd(6), (2026, 2, 28), "INDIRECT follows the change");
+    assert_eq!(show(&wb, 0, 7, 1), "b", "SWITCH");
+    assert_eq!(show(&wb, 0, 8, 1), "21", "NETWORKDAYS");
+    assert_eq!(show(&wb, 0, 9, 1), "10", "DATEDIF");
+    assert_eq!(show(&wb, 0, 10, 1), "1", "RANK");
+}
+
+#[test]
+fn more_excel_functions() {
+    let mut wb = wb_with(&[&["3", "x"], &["1", ""], &["4", "TRUE"], &["1", "Total"], &["5", ""]]);
+    let cases = [
+        ("=TEXT(EDATE(DATE(2026,1,31),1),\"yyyy-mm-dd\")", "2026-02-28"),
+        ("=TEXT(EDATE(DATE(2024,3,31),-1),\"yyyy-mm-dd\")", "2024-02-29"),
+        ("=TEXT(EOMONTH(DATE(2026,1,15),-2),\"yyyy-mm-dd\")", "2025-11-30"),
+        ("=EDATE(-1,1)", "#NUM!"),
+        ("=TIME(25,0,0)", "01:00:00"),
+        ("=TIME(0,-1,0)", "#NUM!"),
+        ("=PMT(0,10,1000)", "-100"),
+        ("=ROUND(PMT(0.1,2,100,0,1),4)", "-52.381"),
+        ("=PMT(0.1,0,100)", "#NUM!"),
+        ("=SWITCH(\"B\",\"a\",1,\"b\",2)", "2"),
+        ("=SWITCH(9,1,\"a\",\"none\")", "none"),
+        ("=SWITCH(9,1,\"a\")", "#N/A"),
+        ("=SWITCH(1/0,1,\"a\")", "#DIV/0!"),
+        ("=NETWORKDAYS(DATE(2026,3,30),DATE(2026,2,28))", "-21"),
+        ("=NETWORKDAYS(DATE(2026,3,2),DATE(2026,3,6),DATE(2026,3,4))", "4"),
+        ("=NETWORKDAYS(DATE(2026,3,7),DATE(2026,3,8))", "0"),
+        ("=DATEDIF(DATE(2020,5,15),DATE(2026,3,10),\"Y\")", "5"),
+        ("=DATEDIF(DATE(2020,5,15),DATE(2026,3,10),\"YM\")", "9"),
+        ("=DATEDIF(DATE(2020,5,15),DATE(2026,3,10),\"MD\")", "23"),
+        ("=DATEDIF(DATE(2020,5,15),DATE(2026,3,10),\"YD\")", "299"),
+        ("=DATEDIF(DATE(2020,5,15),DATE(2026,3,10),\"D\")", "2125"),
+        ("=DATEDIF(DATE(2026,1,2),DATE(2026,1,1),\"D\")", "#NUM!"),
+        ("=DATEDIF(1,2,\"Q\")", "#NUM!"),
+        ("=RANK(4,A1:A5)", "2"),
+        ("=RANK(1,A1:A5,1)", "1"),
+        ("=RANK.AVG(1,A1:A5,1)", "1.5"),
+        ("=RANK(2,A1:A5)", "#N/A"),
+        ("=PERCENTILE(A1:A5,0.5)", "3"),
+        ("=PERCENTILE.INC(A1:A5,0.3)", "1.4"),
+        ("=QUARTILE(A1:A5,3)", "4"),
+        ("=PERCENTILE(A1:A5,2)", "#NUM!"),
+        ("=N(A1)+N(B1)+N(TRUE)", "4"),
+        ("=N(1/0)", "#DIV/0!"),
+        ("=ADDRESS(2,3)", "$C$2"),
+        ("=ADDRESS(2,3,4)", "C2"),
+        ("=ADDRESS(2,28,2)", "AB$2"),
+        ("=ADDRESS(2,3,3,FALSE)", "R[2]C3"),
+        ("=ADDRESS(1,1,1,TRUE,\"My Data\")", "'My Data'!$A$1"),
+        ("=ADDRESS(0,1)", "#VALUE!"),
+        ("=HYPERLINK(\"https://example.com\",\"site\")", "site"),
+        ("=HYPERLINK(\"https://example.com\")", "https://example.com"),
+        ("=SUM(OFFSET(A1,1,0,3))", "6"),
+        ("=OFFSET(A1,2,1)", "TRUE"),
+        ("=ROWS(OFFSET(A1,0,0,4,2))*COLUMNS(OFFSET(A1,0,0,4,2))", "8"),
+        ("=OFFSET(A1,-1,0)", "#REF!"),
+        ("=OFFSET(A1,0,0,0)", "#REF!"),
+        ("=SUM(INDIRECT(\"A1:A\"&5))", "14"),
+        ("=INDIRECT(\"B\"&4)", "Total"),
+        ("=INDIRECT(\"nonsense here\")", "#REF!"),
+        ("=INDIRECT(\"A1\",FALSE)", "#REF!"),
+    ];
+    for (i, (f, _)) in cases.iter().enumerate() {
+        set(&mut wb, 0, i, 4, f);
+    }
+    for (i, (f, want)) in cases.iter().enumerate() {
+        assert_eq!(&show(&wb, 0, i, 4), want, "formula {f}");
+    }
+}
+
+#[test]
+fn offset_and_indirect_follow_cells_they_do_not_name() {
+    // INDIRECT reads A2 without naming it, so it must recalculate whenever anything changes.
+    let mut wb = wb_with(&[&["A2", "=INDIRECT(A1)", "=SUM(OFFSET(A1,1,0,2))"], &["5"], &["7"]]);
+    assert_eq!(show(&wb, 0, 0, 1), "5");
+    assert_eq!(show(&wb, 0, 0, 2), "12");
+    set(&mut wb, 0, 1, 0, "6");
+    assert_eq!(show(&wb, 0, 0, 1), "6");
+    set(&mut wb, 0, 2, 0, "1");
+    assert_eq!(show(&wb, 0, 0, 2), "7");
+    wb.names.push(name("Start", "Sheet1!$A$3"));
+    set(&mut wb, 0, 3, 0, "=INDIRECT(\"Start\")*2");
+    assert_eq!(show(&wb, 0, 3, 0), "2");
+}

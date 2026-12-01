@@ -579,7 +579,8 @@ pub fn collect_names<'a>(e: &'a Expr, out: &mut Vec<&'a str>) {
 pub fn has_volatile(e: &Expr) -> bool {
     match e {
         Expr::Call(name, args) => {
-            matches!(name.as_str(), "NOW" | "TODAY" | "RAND" | "RANDBETWEEN") || args.iter().any(has_volatile)
+            matches!(name.as_str(), "NOW" | "TODAY" | "RAND" | "RANDBETWEEN" | "OFFSET" | "INDIRECT")
+                || args.iter().any(has_volatile)
         }
         Expr::Neg(a) | Expr::Percent(a) => has_volatile(a),
         Expr::Bin(_, a, b) => has_volatile(a) || has_volatile(b),
@@ -618,7 +619,8 @@ fn shift_part(p: &RefPart, dr: i64, dc: i64) -> Option<RefPart> {
     })
 }
 
-fn sheet_prefix(s: &str) -> String {
+/// A sheet name followed by `!`, quoted when it is not a plain word.
+pub(crate) fn sheet_prefix(s: &str) -> String {
     let plain =
         s.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.') && !s.chars().next().is_some_and(|c| c.is_ascii_digit());
     if plain {

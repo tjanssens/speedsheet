@@ -104,6 +104,8 @@ fn formulas(path: &Path) -> Result<(), XlsxError> {
     }
     ws.write(7, 0, "Rate")?;
     ws.write(7, 1, 0.21)?;
+    ws.write(9, 0, "Start")?;
+    ws.write(9, 1, 46053.0)?; // 2026-01-31
     wb.define_name("Rate", "=Input!$B$8")?;
     wb.define_name("Qty", "=Input!$B$1:$B$6")?;
 
@@ -161,6 +163,22 @@ fn formulas(path: &Path) -> Result<(), XlsxError> {
         "=Input!B2*Rate",
         "=SUM(Qty)*Rate",
         "=Rate*100",
+        "=EDATE(Input!B10,1)",
+        "=EOMONTH(Input!B10,-2)",
+        "=TIME(8,30,0)",
+        "=PMT(0.05/12,360,200000)",
+        "=SUM(OFFSET(Input!B1,1,0,3))",
+        "=INDIRECT(\"Input!A3\")",
+        "=SWITCH(2,1,\"a\",2,\"b\")",
+        "=NETWORKDAYS(Input!B10,Input!B10+30)",
+        "=DATEDIF(Input!B10,DATE(2027,1,1),\"m\")",
+        "=DATEDIF(DATE(2020,5,15),Input!B10,\"MD\")",
+        "=RANK(Input!B3,Input!B1:B6)",
+        "=PERCENTILE(Input!B1:B6,0.3)",
+        "=QUARTILE(Input!B1:B6,1)",
+        "=N(Input!B2)+N(Input!A2)",
+        "=ADDRESS(2,3,2)",
+        "=HYPERLINK(\"https://example.com\",\"site\")",
     ];
     for (r, f) in cases.iter().enumerate() {
         ws.write(r as u32, 0, *f)?;
