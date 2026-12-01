@@ -330,6 +330,23 @@ impl Workbook {
         self.set_cells(sheet, view_row, col, cells)
     }
 
+    /// Check that [`Workbook::set_inputs`] would accept `grid` at this place, before a cut clears
+    /// the cells it moves.
+    pub fn check_inputs(&self, sheet: usize, view_row: usize, col: usize, grid: &[Vec<String>]) -> Result<()> {
+        let sh = self.sheet_checked(sheet)?;
+        // Cells beyond u32 cannot lie in a merge (and must not wrap around into one).
+        let cells = grid
+            .iter()
+            .enumerate()
+            .map_while(|(dr, row)| sh.data_row(view_row + dr).map(|r| (r, row.len())))
+            .flat_map(|(r, n)| (col..col + n).map(move |c| (r, c)))
+            .filter_map(|(r, c)| Some((u32::try_from(r).ok()?, u32::try_from(c).ok()?)));
+        if hides_in_merge(sh, cells) {
+            return Err(Error::MergedCell);
+        }
+        Ok(())
+    }
+
     /// Set a block of parsed cells starting at a view row.
     pub fn set_cells(&mut self, sheet: usize, view_row: usize, col: usize, grid: Vec<Vec<Cell>>) -> Result<Change> {
         let sh = self.sheet_checked(sheet)?;
@@ -345,6 +362,9 @@ impl Workbook {
                 }
                 flat.push((r as u32, (col + dc) as u32, cell));
             }
+        }
+        if hides_in_merge(&self.sheets[sheet], flat.iter().map(|&(r, c, _)| (r, c))) {
+            return Err(Error::MergedCell);
         }
         let first = flat.first().map(|c| (c.0 as usize, c.1 as usize)).unwrap_or((view_row, col));
         let last_row = flat.iter().map(|c| c.0 as usize).max();
@@ -1002,4 +1022,11 @@ fn intern_style(styles: &mut Vec<CellStyle>, style: CellStyle) -> Result<u16> {
     let id = u16::try_from(styles.len()).map_err(|_| Error::TooManyFormats)?;
     styles.push(style);
     Ok(id)
+}
+
+/// Whether any of these cells lies in the hidden part of a merged range (inside it, but not its
+/// top-left cell). Like Excel, SpeedSheet refuses to write there: the value could not be seen, and
+/// a paste that starts at the merge would overwrite the cells around it instead.
+fn hides_in_merge(sh: &Sheet, mut cells: impl Iterator<Item = (u32, u32)>) -> bool {
+    !sh.merges.is_empty() && cells.any(|(r, c)| sh.merges.iter().any(|m| m.contains(r, c) && (m.r0, m.c0) != (r, c)))
 }

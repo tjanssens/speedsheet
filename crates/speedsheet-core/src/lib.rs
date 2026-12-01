@@ -54,6 +54,9 @@ pub enum Error {
     InvalidName(String),
     #[error("a workbook needs at least one sheet")]
     LastSheet,
+    /// A value would land in a cell hidden inside a merged range (Excel refuses this too).
+    #[error("can't change part of a merged cell")]
+    MergedCell,
     #[error("too many different cell formats in this workbook")]
     TooManyFormats,
     /// Saving over the opened file would remove these features (see `Workbook::losses`).

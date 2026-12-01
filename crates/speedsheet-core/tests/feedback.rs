@@ -660,3 +660,41 @@ fn name_box_rows_are_sheet_rows_under_a_filter() {
     wb.set_filter(0, None).unwrap();
     assert_eq!(wb.sheets[0].view_row(3), Some(3));
 }
+
+// ---- #25: paste over a merged cell must not overwrite the rows below or hide values in it.
+
+#[test]
+fn paste_over_part_of_a_merged_cell_is_refused() {
+    use speedsheet_core::{io, ops, Error};
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/styled-members.xlsx");
+    let mut wb = io::open(&path).unwrap();
+    let s = &wb.sheets[0];
+    let m = *s.merge_at(0, 8).expect("H1:J1 is merged");
+    assert_eq!((m.r0, m.c0, m.r1, m.c1), (0, 7, 0, 9));
+    let before: Vec<String> = (0..3).flat_map(|r| (7..10).map(move |c| (r, c))).map(|(r, c)| s.value(r, c).display()).collect();
+    let undo_before = wb.can_undo();
+
+    // Clicking I1 selects the merge, so the paste starts at H1: a 2x2 block hides X2 in I1.
+    let grid = ops::parse_tsv("X1\tX2\nY1\tY2\n");
+    assert!(matches!(wb.set_inputs(0, 0, 7, &grid), Err(Error::MergedCell)));
+    // A cut checks first, so it never clears its cells for a paste that is then refused.
+    assert!(matches!(wb.check_inputs(0, 0, 7, &grid), Err(Error::MergedCell)));
+    assert!(matches!(wb.check_inputs(0, 0, 8, &[vec!["x".into()]]), Err(Error::MergedCell)));
+    assert!(wb.check_inputs(0, 0, 7, &[vec!["x".into()], vec!["y".into()]]).is_ok());
+    assert!(wb.check_inputs(0, 0, 10, &grid).is_ok());
+    let far = u32::MAX as usize + 1; // must not wrap around to row 1
+    assert!(wb.check_inputs(0, far, 8, &[vec!["x".into()]]).is_ok());
+    // Covering the whole merge still puts values into its hidden cells.
+    assert!(matches!(wb.set_inputs(0, 0, 7, &ops::parse_tsv("a\tb\tc")), Err(Error::MergedCell)));
+    let s = &wb.sheets[0];
+    let after: Vec<String> = (0..3).flat_map(|r| (7..10).map(move |c| (r, c))).map(|(r, c)| s.value(r, c).display()).collect();
+    assert_eq!(after, before, "nothing changed, the headers in row 2 neither");
+    assert_eq!(wb.can_undo(), undo_before, "no undo step for a refused paste");
+
+    // One value goes into the merge's own (top-left) cell, as typing does.
+    wb.set_inputs(0, 0, 7, &[vec!["New title".into()]]).unwrap();
+    assert_eq!(wb.sheets[0].value(0, 7).display(), "New title");
+    // A column pasted from the top-left cell down does not touch the hidden cells.
+    wb.set_inputs(0, 0, 7, &ops::parse_tsv("Top\nBelow")).unwrap();
+    assert_eq!(wb.sheets[0].value(1, 7).display(), "Below");
+}

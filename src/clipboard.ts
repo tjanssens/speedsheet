@@ -56,9 +56,9 @@ export async function paste() {
   const internal = app.lastCopy && norm(app.lastCopy.text) === norm(text) ? app.lastCopy : null;
   let res: EditResult;
   if (internal?.cut) {
-    // Move: clear the source first, then paste the original inputs unchanged.
-    await call<EditResult>("clear_range", { sheet: internal.sheet, ...internal.rect });
-    res = await call<EditResult>("paste", { sheet, row, col, text, internal: { row, col, inputs: internal.inputs } });
+    // Move: the engine clears the source first (once the paste fits), then pastes the original inputs.
+    const cut = { sheet: internal.sheet, ...internal.rect };
+    res = await call<EditResult>("paste", { sheet, row, col, text, internal: { row, col, inputs: internal.inputs }, cut });
     app.lastCopy = null;
   } else {
     res = await call<EditResult>("paste", {
