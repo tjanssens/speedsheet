@@ -415,6 +415,17 @@ pub fn dispatch(wb: &mut Workbook, cmd: &str, a: Json) -> Result<Json, String> {
             let (row, col) = speedsheet_core::nav::jump(&wb.sheets[sheet], row, col, dr, dc);
             ok(json!({ "row": row, "col": col }))
         }
+        "view_row" => {
+            // The name box: where a sheet row is in the (filtered) view, null when it is hidden.
+            #[derive(Deserialize)]
+            struct A {
+                sheet: usize,
+                row: usize,
+            }
+            let A { sheet, row } = args(a)?;
+            sheet_ok(wb, sheet)?;
+            ok(wb.sheets[sheet].view_row(row))
+        }
         "range_stats" => {
             let r: Rect = args(a)?;
             sheet_ok(wb, r.sheet)?;

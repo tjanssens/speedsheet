@@ -30,6 +30,8 @@ grid.onSelectionChange = () => {
   sendPresence();
 };
 
+grid.onActiveRowLoaded = () => updateCellUI();
+
 setupEditing();
 setupCommands();
 setupKeyboard();
