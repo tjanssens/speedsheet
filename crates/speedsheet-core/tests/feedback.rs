@@ -559,6 +559,7 @@ fn more_excel_functions() {
         ("=NETWORKDAYS(DATE(2026,1,1),DATE(2026,12,31))", "261"),
         ("=DATEDIF(5,5,\"D\")", "0"),
         ("=DATEDIF(-1,5,\"D\")", "#NUM!"),
+        ("=DATEDIF(0,5,\"D\")", "5"),
         ("=DATEDIF(1,2958465,\"D\")", "2958464"),
         ("=DATEDIF(1,2958466,\"D\")", "#NUM!"),
         ("=DATEDIF(DATE(2026,1,15),DATE(2026,3,15),\"M\")", "2"),
