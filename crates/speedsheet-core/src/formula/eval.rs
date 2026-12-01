@@ -918,11 +918,12 @@ impl<'c, C: Context> Evaluator<'c, C> {
                     need(2, 2)?;
                     let start = self.num_arg(&args[0])?;
                     let months = self.num_arg(&args[1])?.trunc();
-                    if !(0.0..=MAX_DATE).contains(&start) || months.abs() > 120_000.0 {
+                    if !(0.0..=MAX_DATE).contains(&start) {
                         return Err(CellError::Num);
                     }
                     let (y, m, d) = serial_to_ymd(start);
-                    let m = m as i64 + months as i64;
+                    // More months than Excel's calendar holds end up out of range below either way.
+                    let m = m as i64 + months.clamp(-200_000.0, 200_000.0) as i64;
                     let serial = if name == "EOMONTH" {
                         ymd_to_serial(y, m + 1, 1) - 1.0
                     } else {
@@ -939,7 +940,7 @@ impl<'c, C: Context> Evaluator<'c, C> {
                     let s = self.num_arg(&args[0])?.floor();
                     let e = self.num_arg(&args[1])?.floor();
                     let unit = self.text_arg(&args[2])?.to_ascii_uppercase();
-                    if s > e || !(0.0..=MAX_DATE).contains(&s) || e > MAX_DATE {
+                    if s > e || s < 0.0 || e > MAX_DATE {
                         return Err(CellError::Num);
                     }
                     let (y1, m1, d1) = serial_to_ymd(s);
@@ -1224,10 +1225,12 @@ fn is_weekday(serial: i64) -> bool {
     !matches!(serial.rem_euclid(7), 0 | 1)
 }
 
-/// Number of Monday-to-Friday days from `lo` to `hi`, both included.
+/// Number of Monday-to-Friday days from `lo` to `hi`, both included: five in every whole week,
+/// and the days left over counted one by one.
 fn weekdays(lo: i64, hi: i64) -> i64 {
-    let weeks = (hi - lo + 1) / 7;
-    weeks * 5 + (lo + weeks * 7..=hi).filter(|d| is_weekday(*d)).count() as i64
+    let days = hi - lo + 1;
+    let rest = days % 7;
+    days / 7 * 5 + (hi - rest + 1..=hi).filter(|d| is_weekday(*d)).count() as i64
 }
 
 fn one(args: &[Expr]) -> R<&Expr> {
