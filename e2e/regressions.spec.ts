@@ -271,9 +271,8 @@ test("typing after selecting a column that crosses a merged cell goes into the m
   await page.mouse.click(900, 87); // the header of column I at the default 1280x720 viewport
   await page.keyboard.type("New title");
   await page.keyboard.press("Enter");
-  await page.waitForFunction(() => (window as unknown as { __speedsheet: { state(): { callsInFlight: number } } }).__speedsheet.state().callsInFlight === 0);
   const input = (col: number) => page.evaluate((c) => (window as unknown as { __speedsheet: { call(c: string, a: object): Promise<unknown> } }).__speedsheet.call("get_input", { sheet: 0, row: 0, col: c }), col);
-  expect(dialogs).toEqual([]);
-  expect(await input(7)).toBe("New title");
+  await expect.poll(() => input(7)).toBe("New title");
   expect(await input(8)).toBe("");
+  expect(dialogs).toEqual([]);
 });
