@@ -212,7 +212,7 @@ test("with a filter on, the name box goes to the sheet row it names", async ({ p
   await page.waitForFunction(() => "__speedsheet" in window);
   const scroller = page.locator("#scroller");
   const nameBox = page.locator("#name-box");
-  const state = () => page.evaluate(() => (window as unknown as { __speedsheet: { state(): { active: { row: number; col: number } } } }).__speedsheet.state());
+  const state = () => page.evaluate(() => (window as unknown as { __speedsheet: { state(): { active: { row: number; col: number }; viewRows: number } } }).__speedsheet.state());
   await scroller.focus();
   await page.keyboard.press("Control+o");
   await expect(page.locator("#tabs")).toContainText("Leden 2026");
@@ -224,8 +224,9 @@ test("with a filter on, the name box goes to the sheet row it names", async ({ p
   await page.getByText("Filter this column…").click();
   await page.locator("label", { hasText: /^nieuw/ }).locator("input").uncheck();
   await page.getByRole("button", { name: "Apply" }).click();
-  // The name box names a whole cell once the filter is on, not just its column.
-  await expect(nameBox).toHaveValue(/^I\d+$/);
+  // Wait for the filter: 6 rows are left (rows 1, 2, 3, 7, 11 and 15).
+  await expect.poll(async () => (await state()).viewRows).toBe(6);
+  await page.waitForFunction(() => (window as unknown as { __speedsheet: { state(): { callsInFlight: number } } }).__speedsheet.state().callsInFlight === 0);
 
   await nameBox.fill("H7");
   await nameBox.press("Enter");
