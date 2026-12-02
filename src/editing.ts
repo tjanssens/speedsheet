@@ -24,7 +24,7 @@ async function goToAddress(row: number, col: number) {
 export function startEdit(initial: string | null, mode: "enter" | "edit") {
   if (app.editing) return;
   const { editor, formulaInput } = dom;
-  const p = grid.active;
+  const p = grid.editCell;
   grid.ensureVisible(p);
   const r = grid.editorRect(p);
   const original = formulaInput.value;
@@ -69,7 +69,7 @@ export async function commitEdit(dr: number, dc: number, refocus = true) {
   app.editing = null;
   dom.editor.hidden = true;
   endFormulaHelp();
-  const { row, col } = grid.active;
+  const { row, col } = grid.editCell;
   if (refocus) grid.scroller.focus({ preventScroll: true });
   if (dr || dc) grid.advance(dr, dc);
   if (value === original) {

@@ -247,3 +247,32 @@ test("with a filter on, the name box goes to the sheet row it names", async ({ p
   await page.waitForFunction(() => (window as unknown as { __speedsheet: { state(): { callsInFlight: number } } }).__speedsheet.state().callsInFlight === 0);
   expect(await input()).toBe("0.75");
 });
+
+// UI fuzz seed 1515783139: a whole-column click on I makes I1 active, which is hidden inside the
+// merged H1:J1; typing there must go into the merged cell, not fail (or hide the value in I1).
+test("typing after selecting a column that crosses a merged cell goes into the merged cell", async ({ page }) => {
+  mkdirSync("target/e2e", { recursive: true });
+  const file = resolve("target/e2e/regressions-merge-column.xlsx");
+  copyFileSync("testdata/styled-members.xlsx", file);
+  const dialogs: string[] = [];
+  page.on("dialog", (d) => {
+    if (d.type() === "prompt") void d.accept(file);
+    else {
+      dialogs.push(d.message());
+      void d.dismiss();
+    }
+  });
+  await page.goto("/");
+  await page.waitForFunction(() => "__speedsheet" in window);
+  await page.locator("#scroller").focus();
+  await page.keyboard.press("Control+o");
+  await expect(page.locator("#tabs")).toContainText("Leden 2026");
+
+  await page.mouse.click(900, 87); // the header of column I at the default 1280x720 viewport
+  await page.keyboard.type("New title");
+  await page.keyboard.press("Enter");
+  const input = (col: number) => page.evaluate((c) => (window as unknown as { __speedsheet: { call(c: string, a: object): Promise<unknown> } }).__speedsheet.call("get_input", { sheet: 0, row: 0, col: c }), col);
+  await expect.poll(() => input(7)).toBe("New title");
+  expect(await input(8)).toBe("");
+  expect(dialogs).toEqual([]);
+});

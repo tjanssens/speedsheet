@@ -43,7 +43,7 @@ UI code is in `src/`, engine code in `crates/speedsheet-core/src/`, core tests i
 | Formula bar | click it, edit, Enter | `src/editing.ts` | `smoke.spec.ts` | `get_input` |
 | Formulas (Excel functions, names, cross-sheet) | type `=...` | `crates/speedsheet-core/src/formula/` | `workbook.rs`, `invariants.rs`, `corpus.rs` (vs LibreOffice), `fuzz.rs`, `stress.rs` | |
 | Formula help: colored references, point mode, autocomplete, argument hints | while typing a formula | `src/formula-edit.ts`, `src/formulaHelp.ts` | none | |
-| Copy, cut, paste | Ctrl+C, Ctrl+X, Ctrl+V, context menu | `src/clipboard.ts`, `crates/speedsheet-core/src/ops.rs` | none in the UI | `copy_range`, `paste` |
+| Copy, cut, paste (refused over part of a merged cell) | Ctrl+C, Ctrl+X, Ctrl+V, context menu | `src/clipboard.ts`, `crates/speedsheet-core/src/ops.rs`, `Workbook::check_inputs` | `feedback.rs` (none in the UI) | `copy_range`, `paste` |
 | Clear contents | Delete, Backspace, context menu | `src/clipboard.ts` | `workbook.rs`, `ui-fuzz.spec.ts` | `clear_range` |
 | Fill handle | drag the square at the selection's corner; double-click fills down | `src/grid-mouse.ts`, `crates/speedsheet-core/src/fill.rs` | `workbook.rs`, `cells.test.ts` (`fillTarget`) | `fill`, `fill_auto` |
 

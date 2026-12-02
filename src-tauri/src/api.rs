@@ -277,12 +277,18 @@ pub fn dispatch(wb: &mut Workbook, cmd: &str, a: Json) -> Result<Json, String> {
                 col: usize,
                 text: String,
                 internal: Option<Internal>,
+                /// A cut: these cells are cleared first, once the paste is known to fit.
+                cut: Option<Rect>,
             }
-            let A { sheet, row, col, text, internal } = args(a)?;
+            let A { sheet, row, col, text, internal, cut } = args(a)?;
             let grid = match internal {
                 Some(i) => ops::shift_inputs(&i.inputs, row as i64 - i.row as i64, col as i64 - i.col as i64),
                 None => ops::parse_tsv(&text),
             };
+            if let Some(r) = cut {
+                wb.check_inputs(sheet, row, col, &grid).map_err(e)?;
+                wb.clear(r.sheet, r.r0, r.c0, r.r1, r.c1).map_err(e)?;
+            }
             let ch = wb.set_inputs(sheet, row, col, &grid).map_err(e)?;
             ok(edit_result(wb, ch))
         }

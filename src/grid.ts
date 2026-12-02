@@ -269,6 +269,13 @@ export class Grid {
     return this.mergeIndex.get(`${row}:${col}`);
   }
 
+  /** Where typing and pasting go: the active cell, or the top-left of the merged cell it lies in
+   * (a whole-column selection can make a hidden cell of a merge active). */
+  get editCell(): Pos {
+    const m = this.mergeAt(this.active.row, this.active.col);
+    return m ? { row: m.r0, col: m.c0 } : { ...this.active };
+  }
+
   /** Grow the virtual grid when the user navigates past it. */
   private ensureCapacity(p: Pos) {
     let grew = false;
