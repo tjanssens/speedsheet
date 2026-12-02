@@ -172,10 +172,11 @@ const refreshFormulaBar = new Debounced(16, () => spawn(showActiveInput()));
 
 async function showActiveInput() {
   const s = app.sheet;
-  const { row, col } = grid.active;
+  const { row, col } = grid.editCell;
   try {
     const text = await call<string>("get_input", { sheet: s, row, col });
-    if (!app.editing && s === app.sheet && row === grid.active.row && col === grid.active.col) dom.formulaInput.value = text;
+    const now = grid.editCell;
+    if (!app.editing && s === app.sheet && row === now.row && col === now.col) dom.formulaInput.value = text;
   } catch {
     /* the bar keeps the previous text */
   }
