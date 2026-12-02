@@ -642,3 +642,21 @@ fn offset_and_indirect_follow_cells_they_do_not_name() {
     set(&mut wb, 0, 3, 0, "=INDIRECT(\"Start\")*2");
     assert_eq!(show(&wb, 0, 3, 0), "2");
 }
+
+// ---- #24: with a filter on, the name box goes to the sheet row it names.
+
+#[test]
+fn name_box_rows_are_sheet_rows_under_a_filter() {
+    use speedsheet_core::{Filter, FilterCond, FilterOp};
+    let mut wb = wb_with(&[&["status"], &["nieuw"], &["lid"], &["nieuw"], &["nieuw"], &["lid"], &["lid"]]);
+    let f = FilterCond { col: 0, op: FilterOp::NotIn { values: vec!["nieuw".into()] } };
+    wb.set_filter(0, Some(Filter { header: true, conds: vec![f] })).unwrap();
+    let s = &wb.sheets[0];
+    // Visible: rows 1, 3, 6 and 7 (data rows 0, 2, 5, 6).
+    assert_eq!(s.view_row(5), Some(2), "A6 is the third visible row");
+    assert_eq!(s.data_row(2), Some(5));
+    assert_eq!(s.view_row(3), None, "A4 is hidden by the filter");
+    assert_eq!(s.view_row(100), None, "rows below the data are not shown under a filter");
+    wb.set_filter(0, None).unwrap();
+    assert_eq!(wb.sheets[0].view_row(3), Some(3));
+}

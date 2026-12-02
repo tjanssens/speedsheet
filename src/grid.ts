@@ -122,6 +122,8 @@ export class Grid {
     this.onSelectionChange();
   }
   onEditRequest: () => void = () => {};
+  /** The block holding the active row arrived (filtered sheets: the row header is known now). */
+  onActiveRowLoaded: () => void = () => {};
   onFilterButton: (col: number, x: number, y: number) => void = () => {};
   onColResize: (col: number, width: number) => void = () => {};
   onRowResize: (row: number, height: number) => void = () => {};
@@ -380,6 +382,8 @@ export class Grid {
           entry.rich = b.rich ? new Map(b.rich.map(([k, r]) => [k, r.runs])) : undefined;
           entry.gen = gen;
           this.render();
+          // With a filter on, the active cell's row number (name box) comes with its block.
+          if (this.filtered && bc === 0 && Math.floor(this.active.row / BR) === br) this.onActiveRowLoaded();
         })
         .catch(() => {})
         .finally(() => {

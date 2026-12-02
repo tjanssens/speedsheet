@@ -5,7 +5,21 @@ import { app, dom, grid } from "./app";
 import { afterEdit, updateCellUI } from "./book";
 import { endFormulaHelp, formulaKeys, formulaTyped, updateFormulaHelp } from "./formula-edit";
 import { parseAddress } from "./grid";
-import { showError, spawn } from "./ui";
+import { showError, spawn, toast } from "./ui";
+
+/** The name box: go to a sheet row (as in its row header), also while a filter hides rows. */
+async function goToAddress(row: number, col: number) {
+  const moves = grid.moveCount;
+  const viewRow = grid.filtered ? await call<number | null>("view_row", { sheet: app.sheet, row }) : row;
+  if (moves !== grid.moveCount) return; // the user moved on meanwhile
+  if (viewRow === null) {
+    toast(`Row ${row + 1} is hidden by the filter.`);
+    updateCellUI(true);
+    return;
+  }
+  grid.scroller.focus();
+  grid.select({ row: viewRow, col });
+}
 
 export function startEdit(initial: string | null, mode: "enter" | "edit") {
   if (app.editing) return;
@@ -154,10 +168,8 @@ export function setupEditing() {
   nameBox.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       const p = parseAddress(nameBox.value);
-      if (p) {
-        grid.scroller.focus();
-        grid.select(p);
-      } else updateCellUI(true);
+      if (p) spawn(goToAddress(p.row, p.col));
+      else updateCellUI(true);
     } else if (e.key === "Escape") {
       updateCellUI(true);
       grid.scroller.focus();

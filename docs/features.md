@@ -30,7 +30,7 @@ UI code is in `src/`, engine code in `crates/speedsheet-core/src/`, core tests i
 |---|---|---|---|---|
 | Move the cursor | arrows, Enter, Tab, Home, End, PageUp, PageDown | `src/keyboard.ts`, `src/grid.ts` | `ui-fuzz.spec.ts`, `cells.test.ts` | |
 | Jump to the edge of the data | Ctrl+Arrow (Shift extends) | `crates/speedsheet-core/src/nav.rs`, `src/keyboard.ts` | `nav.rs`, `ui-fuzz.spec.ts` | `jump` |
-| Go to an address | type it in the name box, Enter | `src/editing.ts` | `smoke.spec.ts` | |
+| Go to an address | type it in the name box, Enter (sheet rows, also with a filter on) | `src/editing.ts`, `Sheet::view_row` | `smoke.spec.ts`, `regressions.spec.ts`, `feedback.rs` | `view_row` |
 | Select cells, rows, columns, everything | click, Shift+click, drag, row/column headers, corner, Ctrl+A | `src/grid-mouse.ts`, `src/grid.ts` | `ui-fuzz.spec.ts` | |
 | Walk through a selection | Enter/Tab inside a multi-cell selection | `src/cells.ts` (`advanceWithin`) | `cells.test.ts` | |
 | Selection statistics | status bar: sum, average, min, max, count | `src/book.ts` (`updateStatus`), `crates/speedsheet-core/src/ops.rs` | none in the UI | `range_stats` |

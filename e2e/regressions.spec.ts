@@ -201,3 +201,49 @@ test("a questionnaire shows its check boxes, ticks them with a click and undoes 
   };
   expect(layout.rowHeights).toContainEqual([1, 4, 60]);
 });
+
+// Issue #24: with a filter on, typing an address in the name box went to the wrong row.
+test("with a filter on, the name box goes to the sheet row it names", async ({ page }) => {
+  mkdirSync("target/e2e", { recursive: true });
+  const file = resolve("target/e2e/regressions-namebox-filter.xlsx");
+  copyFileSync("testdata/styled-members.xlsx", file);
+  page.on("dialog", (d) => void (d.type() === "prompt" ? d.accept(file) : d.dismiss()));
+  await page.goto("/");
+  await page.waitForFunction(() => "__speedsheet" in window);
+  const scroller = page.locator("#scroller");
+  const nameBox = page.locator("#name-box");
+  const state = () => page.evaluate(() => (window as unknown as { __speedsheet: { state(): { active: { row: number; col: number }; viewRows: number } } }).__speedsheet.state());
+  await scroller.focus();
+  await page.keyboard.press("Control+o");
+  await expect(page.locator("#tabs")).toContainText("Leden 2026");
+
+  // Filter Status (column I): hide "nieuw". Rows 1, 2, 3, 7, 11 and 15 stay.
+  await nameBox.fill("I3");
+  await nameBox.press("Enter");
+  await page.mouse.click(900, 187, { button: "right" }); // I3 at the default 1280x720 viewport
+  await page.getByText("Filter this column…").click();
+  await page.locator("label", { hasText: /^nieuw/ }).locator("input").uncheck();
+  await page.getByRole("button", { name: "Apply" }).click();
+  // Wait for the filter: 6 rows are left (rows 1, 2, 3, 7, 11 and 15).
+  await expect.poll(async () => (await state()).viewRows).toBe(6);
+  await page.waitForFunction(() => (window as unknown as { __speedsheet: { state(): { callsInFlight: number } } }).__speedsheet.state().callsInFlight === 0);
+
+  await nameBox.fill("H7");
+  await nameBox.press("Enter");
+  // View row 3 is sheet row 7 (rows 1, 2, 3, 7, ... are visible).
+  await expect.poll(async () => (await state()).active).toEqual({ row: 3, col: 7 });
+  await expect(nameBox).toHaveValue("H7");
+
+  // H4 is hidden: say so and stay on H7, instead of going to the 4th visible row.
+  await nameBox.fill("H4");
+  await nameBox.press("Enter");
+  await expect(page.locator("#toast")).toContainText("Row 4 is hidden by the filter");
+  await expect(nameBox).toHaveValue("H7");
+  expect((await state()).active).toEqual({ row: 3, col: 7 });
+  // Typing right after that does not overwrite H7 (the issue: Safwan's 75% became 99%).
+  await page.keyboard.type("0.99");
+  await page.keyboard.press("Enter");
+  const input = () => page.evaluate(() => (window as unknown as { __speedsheet: { call(c: string, a: object): Promise<unknown> } }).__speedsheet.call("get_input", { sheet: 0, row: 3, col: 7 }));
+  await page.waitForFunction(() => (window as unknown as { __speedsheet: { state(): { callsInFlight: number } } }).__speedsheet.state().callsInFlight === 0);
+  expect(await input()).toBe("0.75");
+});
