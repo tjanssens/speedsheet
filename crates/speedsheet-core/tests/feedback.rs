@@ -1,5 +1,6 @@
 //! Regression tests for reported bugs: each test reproduces the reported scenario.
 
+use speedsheet_core::links::Follow;
 use speedsheet_core::{formula, DefinedName, Value, Workbook};
 
 fn wb_with(rows: &[&[&str]]) -> Workbook {
@@ -254,6 +255,7 @@ fn zip_entry(path: &std::path::Path, name: &str) -> Option<Vec<u8>> {
 }
 
 /// The reported file: a named range, a drop-down list, a hyperlink and a note (plus a chart).
+/// Hyperlinks are kept since issue #37; the others are still warned about.
 fn rich_file(path: &std::path::Path) {
     use rust_xlsxwriter::{Chart, DataValidation, Formula, Note, Workbook as X};
     let mut x = X::new();
@@ -276,9 +278,10 @@ fn saving_over_a_file_with_unkept_features_is_refused() {
     let p = dir.path().join("rich.xlsx");
     rich_file(&p);
     let mut wb = speedsheet_core::io::open(&p).unwrap();
-    for what in ["Data validation (drop-down lists)", "Hyperlinks", "Notes (comments)", "Charts"] {
+    for what in ["Data validation (drop-down lists)", "Notes (comments)", "Charts"] {
         assert!(wb.losses.iter().any(|l| l == what), "{what} missing from {:?}", wb.losses);
     }
+    assert!(!wb.losses.iter().any(|l| l.contains("yperlink")), "hyperlinks are kept: {:?}", wb.losses);
     assert!(!wb.losses.iter().any(|l| l.contains("name")), "defined names are kept: {:?}", wb.losses);
     assert!(speedsheet_core::io::can_save_in_place(&wb));
     let before = std::fs::read(&p).unwrap();
@@ -697,4 +700,113 @@ fn paste_over_part_of_a_merged_cell_is_refused() {
     // A column pasted from the top-left cell down does not touch the hidden cells.
     wb.set_inputs(0, 0, 7, &ops::parse_tsv("Top\nBelow")).unwrap();
     assert_eq!(wb.sheets[0].value(1, 7).display(), "Below");
+}
+
+// ---- Issue #37: "I can't open links when a cell holds a link."
+
+/// A file with the kinds of hyperlink Excel makes: a web page, a mail address, a place in the
+/// workbook, a file on disk, a link on a number and one over a range of cells.
+fn links_file(path: &std::path::Path) {
+    use rust_xlsxwriter::{Url, Workbook as X};
+    let mut x = X::new();
+    let ws = x.add_worksheet();
+    ws.write_string(0, 0, "name").unwrap();
+    ws.write_url_with_text(1, 0, "https://example.com/b?x=1&y=2", "b site").unwrap();
+    ws.write_url(2, 0, Url::new("mailto:a@example.com").set_tip("mail a")).unwrap();
+    ws.write_url_with_text(3, 0, "internal:Data!B5", "to data").unwrap();
+    ws.write_url_with_text(4, 0, r"file:///C:\Temp\other.xlsx", "other file").unwrap();
+    ws.write_url(5, 0, "https://example.com/page#part").unwrap();
+    ws.write_url_with_text(1, 1, "https://example.com/n", "x").unwrap();
+    ws.write_number(1, 1, 3.0).unwrap(); // a number with a link on it
+    for (r, v) in [(2, 1.0), (3, 4.0), (4, 2.0), (5, 5.0)] {
+        ws.write_number(r, 1, v).unwrap();
+    }
+    let data = x.add_worksheet().set_name("Data").unwrap();
+    data.write_string(4, 1, "here").unwrap();
+    x.save(path).unwrap();
+}
+
+fn web(url: &str) -> Option<Follow> {
+    Some(Follow::Web { url: url.into() })
+}
+
+#[test]
+fn links_in_cells_can_be_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("links.xlsx");
+    links_file(&p);
+    let wb = speedsheet_core::io::open(&p).unwrap();
+    assert!(wb.losses.is_empty(), "links are kept: {:?}", wb.losses);
+    assert_eq!(wb.follow_link(0, 1, 0), web("https://example.com/b?x=1&y=2"));
+    assert_eq!(wb.follow_link(0, 2, 0), web("mailto:a@example.com"));
+    assert_eq!(wb.follow_link(0, 3, 0), Some(Follow::Cell { sheet: 1, row: 4, col: 1 }));
+    assert_eq!(wb.follow_link(0, 4, 0), Some(Follow::Other { target: r"file:///C:\Temp\other.xlsx".into() }));
+    assert_eq!(wb.follow_link(0, 5, 0), web("https://example.com/page#part"));
+    assert_eq!(wb.follow_link(0, 1, 1), web("https://example.com/n"));
+    assert_eq!(show(&wb, 0, 1, 1), "3", "the number stays a number");
+    assert_eq!(wb.follow_link(0, 0, 0), None);
+    assert_eq!(wb.sheets[0].links[&(2, 0)].tooltip, "mail a");
+    let block = speedsheet_core::ops::block(&wb, 0, 0, 5, 0, 1);
+    assert_eq!(block.links, vec![2, 3, 4, 6, 8, 10], "the grid knows which cells are links");
+}
+
+#[test]
+fn links_survive_save_and_move_with_sorted_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("links.xlsx");
+    links_file(&p);
+    let mut wb = speedsheet_core::io::open(&p).unwrap();
+    // Typing over a linked cell keeps its link, like in Excel.
+    set(&mut wb, 0, 1, 0, "b");
+    wb.sort(0, 1, true, true).unwrap(); // by column B: 3 (b), 1 (mail), 4 (data), 2 (file), 5 (page)
+    let order: Vec<String> = (1..=5).map(|r| show(&wb, 0, r, 1)).collect();
+    assert_eq!(order, ["1", "2", "3", "4", "5"]);
+    assert_eq!(wb.follow_link(0, 1, 0), web("mailto:a@example.com"));
+    assert_eq!(wb.follow_link(0, 2, 0), Some(Follow::Other { target: r"file:///C:\Temp\other.xlsx".into() }));
+    assert_eq!(wb.follow_link(0, 3, 0), web("https://example.com/b?x=1&y=2"));
+    assert_eq!(wb.follow_link(0, 3, 1), web("https://example.com/n"));
+    assert_eq!(wb.follow_link(0, 4, 0), Some(Follow::Cell { sheet: 1, row: 4, col: 1 }));
+
+    let saved = dir.path().join("saved.xlsx");
+    speedsheet_core::io::save(&mut wb, &saved, 0).unwrap();
+    let again = speedsheet_core::io::open(&saved).unwrap();
+    assert!(again.losses.is_empty(), "{:?}", again.losses);
+    assert_eq!(again.sheets[0].links, wb.sheets[0].links);
+    assert_eq!(show(&again, 0, 3, 0), "b");
+    assert_eq!(show(&again, 0, 3, 1), "3");
+
+    wb.undo();
+    assert_eq!(wb.follow_link(0, 1, 0), web("https://example.com/b?x=1&y=2"), "undo puts the links back");
+    assert_eq!(wb.follow_link(0, 1, 1), web("https://example.com/n"));
+}
+
+#[test]
+fn hyperlink_formulas_and_typed_addresses_are_links() {
+    let mut wb = wb_with(&[
+        &["https://example.com", "www.example.com", "see https://x.be", "example.com"],
+        &[
+            "=HYPERLINK(\"https://example.com/\"&D2,\"go\")",
+            "=HYPERLINK(\"#Sheet2!C3\")",
+            "=HYPERLINK(\"#Target\",\"named\")",
+            "page",
+        ],
+        &["=hyperlink(A1)", "=HYPERLINK(\"C:\\x.bat\")", "=1+1", "mailto:a@b.c"],
+    ]);
+    wb.add_sheet(Some("Sheet2".into()));
+    wb.names.push(name("Target", "Sheet2!$D$9"));
+    assert_eq!(wb.follow_link(0, 0, 0), web("https://example.com"));
+    assert_eq!(wb.follow_link(0, 0, 1), web("https://www.example.com"));
+    assert_eq!(wb.follow_link(0, 0, 2), None, "only whole addresses");
+    assert_eq!(wb.follow_link(0, 0, 3), None);
+    assert_eq!(wb.follow_link(0, 1, 0), web("https://example.com/page"), "evaluated where it stands");
+    assert_eq!(wb.follow_link(0, 1, 1), Some(Follow::Cell { sheet: 1, row: 2, col: 2 }));
+    assert_eq!(wb.follow_link(0, 1, 2), Some(Follow::Cell { sheet: 1, row: 8, col: 3 }), "a defined name");
+    assert_eq!(wb.follow_link(0, 2, 0), web("https://example.com"));
+    assert_eq!(wb.follow_link(0, 2, 1), Some(Follow::Other { target: "C:\\x.bat".into() }), "files are not opened");
+    assert_eq!(wb.follow_link(0, 2, 2), None);
+    assert_eq!(wb.follow_link(0, 2, 3), web("mailto:a@b.c"));
+    assert_eq!(wb.follow_link(0, 9, 9), None);
+    assert_eq!(wb.follow_link(5, 0, 0), None, "no such sheet");
+    let block = speedsheet_core::ops::block(&wb, 0, 0, 2, 0, 3);
+    assert_eq!(block.links, vec![0, 1, 4, 5, 6, 8, 9, 11]);
 }

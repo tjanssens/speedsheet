@@ -276,3 +276,74 @@ test("typing after selecting a column that crosses a merged cell goes into the m
   expect(await input(8)).toBe("");
   expect(dialogs).toEqual([]);
 });
+
+// Issue #37: "ik kan geen links openen als er een link in een cel staat" (links in cells could not
+// be opened). Ctrl+click or "Open link" follows them; a plain click only selects.
+test("Ctrl+click and the context menu open the link in a cell", async ({ page }) => {
+  mkdirSync("target/e2e", { recursive: true });
+  const file = resolve("target/e2e/regressions-links.xlsx");
+  copyFileSync("testdata/styled-members.xlsx", file);
+  page.on("dialog", (d) => void (d.type() === "prompt" ? d.accept(file) : d.dismiss()));
+  // The browser build opens links with window.open: record them instead.
+  await page.addInitScript(() => {
+    const w = window as unknown as { opened: string[] };
+    w.opened = [];
+    window.open = (url?: string | URL) => {
+      w.opened.push(String(url));
+      return null;
+    };
+  });
+  await page.goto("/");
+  await page.waitForFunction(() => "__speedsheet" in window);
+  type Hooks = { __speedsheet: { state(): { active: { row: number; col: number }; callsInFlight: number }; cellCenter(r: number, c: number): { x: number; y: number } } };
+  const state = () => page.evaluate(() => (window as unknown as Hooks).__speedsheet.state());
+  const center = (r: number, c: number) => page.evaluate(([r, c]) => (window as unknown as Hooks).__speedsheet.cellCenter(r, c), [r, c]);
+  const opened = () => page.evaluate(() => (window as unknown as { opened: string[] }).opened);
+  const settled = () => page.waitForFunction(() => (window as unknown as Hooks).__speedsheet.state().callsInFlight === 0);
+  const scroller = page.locator("#scroller");
+  const nameBox = page.locator("#name-box");
+  await scroller.focus();
+  await page.keyboard.press("Control+o");
+  await expect(page.locator("#tabs")).toContainText("Leden 2026");
+
+  await nameBox.fill("B20");
+  await nameBox.press("Enter");
+  await page.keyboard.type("https://example.com/b20");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type('=HYPERLINK("#C5","to C5")');
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("no link here");
+  await page.keyboard.press("Enter");
+  await settled();
+  await expect.poll(async () => (await state()).active).toEqual({ row: 22, col: 1 });
+
+  // A plain click selects the link cell, hovering it tells how to open it.
+  const b20 = await center(19, 1);
+  await page.mouse.click(b20.x, b20.y);
+  await expect.poll(async () => (await state()).active).toEqual({ row: 19, col: 1 });
+  await expect(scroller).toHaveAttribute("title", /click to open the link/);
+  expect(await opened()).toEqual([]);
+
+  await page.keyboard.down("Control");
+  await page.mouse.click(b20.x, b20.y);
+  await page.keyboard.up("Control");
+  await expect.poll(opened).toEqual(["https://example.com/b20"]);
+
+  // A link to a place in the workbook goes there.
+  const b21 = await center(20, 1);
+  await page.keyboard.down("Control");
+  await page.mouse.click(b21.x, b21.y);
+  await page.keyboard.up("Control");
+  await expect.poll(async () => (await state()).active).toEqual({ row: 4, col: 2 });
+  await expect(nameBox).toHaveValue("C5");
+
+  // The context menu offers "Open link" on a link only.
+  const b20again = await center(19, 1);
+  await page.mouse.click(b20again.x, b20again.y, { button: "right" });
+  await page.getByText("Open link").click();
+  await expect.poll(opened).toEqual(["https://example.com/b20", "https://example.com/b20"]);
+  const b22 = await center(21, 1);
+  await page.mouse.click(b22.x, b22.y, { button: "right" });
+  await expect(page.getByText("Clear contents")).toBeVisible();
+  await expect(page.getByText("Open link")).toHaveCount(0);
+});

@@ -5,6 +5,9 @@ import type { Grid } from "./grid";
 import { checkboxAt } from "./grid-controls";
 import { HH } from "./grid-paint";
 import { FrameTask } from "./schedule";
+import { isMac, modKey } from "./ui";
+
+const LINK_HINT = `${isMac ? "Cmd" : "Ctrl"}+click to open the link`;
 
 export class GridMouse {
   drag: null | { kind: "cells" | "cols" | "rows"; start: Pos } = null;
@@ -50,6 +53,13 @@ export class GridMouse {
       if (box) {
         e.preventDefault();
         this.g.onCheckbox(box.index);
+        return;
+      }
+      // Ctrl+click (Cmd+click on a Mac) follows a link; a plain click just selects, for editing.
+      if (modKey(e) && !e.shiftKey && this.g.isLink(h.row, h.col)) {
+        e.preventDefault();
+        this.g.select({ row: h.row, col: h.col });
+        this.g.onFollowLink(h.row, h.col);
         return;
       }
     }
@@ -153,7 +163,10 @@ export class GridMouse {
       const { x, y } = this.lastMouse;
       if (x >= 0 && y >= 0 && x < this.g.viewW && y < this.g.viewH && this.g.scroller.contains(e.target as Node)) {
         const h = this.g.hitAt(x, y);
-        this.g.scroller.style.cursor =
+        const link = h.area === "cell" && !h.filterBtn && this.g.isLink(h.row, h.col);
+        const hint = link ? LINK_HINT : "";
+        if (this.g.scroller.title !== hint) this.g.scroller.title = hint;
+        this.g.scroller.style.cursor = link && modKey(e) ? "pointer" :
           h.area === "col" && h.resize !== null
             ? "col-resize"
             : h.area === "row" && h.resize !== null

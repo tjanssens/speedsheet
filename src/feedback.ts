@@ -2,7 +2,7 @@
 // GitHub (optional, see github-login.ts) it is filed under the user's own account; otherwise it
 // goes through the feedback proxy. Without either (or when sending fails) it opens a prefilled
 // issue page, so nothing is lost.
-import { native, isTauri, errorText, type AppInfo } from "./api";
+import { native, errorText, openUrl, type AppInfo } from "./api";
 import { AccountLine } from "./github-login";
 import { escapeHtml, spawn, toast } from "./ui";
 
@@ -20,13 +20,6 @@ function close() {
 backdrop.addEventListener("mousedown", (e) => {
   if (e.target === backdrop) close();
 });
-
-async function openUrl(url: string) {
-  if (isTauri) {
-    const { openUrl } = await import("@tauri-apps/plugin-opener");
-    await openUrl(url);
-  } else window.open(url, "_blank", "noopener");
-}
 
 export function issueUrl(repo: string, message: string, meta: string) {
   const firstLine = message.trim().split("\n")[0].slice(0, 80) || "Feedback";

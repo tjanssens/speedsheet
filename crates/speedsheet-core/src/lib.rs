@@ -18,6 +18,7 @@ pub mod formula;
 pub mod input;
 pub mod io;
 pub mod layout;
+pub mod links;
 pub mod nav;
 pub mod numfmt;
 pub mod ops;

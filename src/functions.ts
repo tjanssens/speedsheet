@@ -42,7 +42,7 @@ export const FUNCTIONS: FnInfo[] = [
   F("FLOOR.MATH", "number, [significance]", "Rounds down to the nearest integer or multiple."),
   F("HLOOKUP", "lookup_value, table_array, row_index_num, [range_lookup]", "Looks up a value in the top row and returns a value from another row."),
   F("HOUR", "time", "Hour of a time (0–23)."),
-  F("HYPERLINK", "link_location, [friendly_name]", "Shows a link's name (the link itself is not followed)."),
+  F("HYPERLINK", "link_location, [friendly_name]", "Shows a link's name; Ctrl+click the cell to follow it."),
   F("IF", "logical_test, value_if_true, [value_if_false]", "Returns one value if a condition is TRUE and another if FALSE."),
   F("IFERROR", "value, value_if_error", "Returns a fallback when a formula gives an error."),
   F("IFNA", "value, value_if_na", "Returns a fallback when a formula gives #N/A."),

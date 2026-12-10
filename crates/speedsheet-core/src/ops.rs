@@ -27,6 +27,9 @@ pub struct Block {
     /// Cells with rich text: (row-major index, runs).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rich: Vec<(u32, std::sync::Arc<crate::rich::RichText>)>,
+    /// Row-major indices of cells with a link (Ctrl+click follows it).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<u32>,
 }
 
 /// Display text of a value in a given style.
@@ -48,6 +51,7 @@ pub fn block(wb: &Workbook, sheet: usize, vr0: usize, vr1: usize, c0: usize, c1:
         styles: Vec::new(),
         cf: None,
         rich: Vec::new(),
+        links: Vec::new(),
     };
     let rules = CompiledCf::new(wb, sheet, vr0, vr1, c0, c1);
     let mut cf = Vec::new();
@@ -64,6 +68,9 @@ pub fn block(wb: &Workbook, sheet: usize, vr0: usize, vr1: usize, c0: usize, c1:
             let v = cell.value();
             if let Cell::Rich(rt) = cell {
                 out.rich.push((out.text.len() as u32, rt.clone()));
+            }
+            if crate::links::looks_like_link(cell) || sh.links.contains_key(&(r as u32, c as u32)) {
+                out.links.push(out.text.len() as u32);
             }
             out.text.push(display_styled(v, wb.styles.get(sid as usize)));
             out.kinds.push(v.kind() | if matches!(cell, Cell::Formula(_)) { 8 } else { 0 });

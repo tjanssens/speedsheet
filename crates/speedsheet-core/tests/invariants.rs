@@ -10,6 +10,7 @@
 //! More cases: `PROPTEST_CASES=5000 cargo test -p speedsheet-core --test invariants`.
 
 use proptest::prelude::*;
+use speedsheet_core::links::{Follow, Hyperlink};
 use speedsheet_core::style::FormatChange;
 use speedsheet_core::{input, io, FileFormat, Sheet, Workbook};
 
@@ -139,8 +140,9 @@ fn apply(wb: &mut Workbook, op: &Op) {
     };
 }
 
-/// What a user sees of one cell: input text, displayed value, fill and text color.
-type CellView = (String, String, Option<u32>, Option<u32>);
+/// What a user sees of one cell: input text, displayed value, fill and text color, and where
+/// its link leads.
+type CellView = (String, String, Option<u32>, Option<u32>, Option<Follow>);
 
 /// Per sheet: its name and, per row, what each cell shows.
 type Snapshot = Vec<(String, Vec<Vec<CellView>>)>;
@@ -148,18 +150,21 @@ type Snapshot = Vec<(String, Vec<Vec<CellView>>)>;
 /// Everything a user sees: sheet names, what they would edit, what is displayed and the cell
 /// colors. Trailing blank cells and rows are invisible, so they are left out.
 fn snapshot(wb: &Workbook) -> Snapshot {
-    let blank = |v: &CellView| v.0.is_empty() && v.1.is_empty() && v.2.is_none() && v.3.is_none();
+    let blank = |v: &CellView| v.0.is_empty() && v.1.is_empty() && v.2.is_none() && v.3.is_none() && v.4.is_none();
     wb.sheets
         .iter()
-        .map(|s| {
+        .enumerate()
+        .map(|(si, s)| {
             let (nrows, ncols) = s.extent();
+            let last_link = s.links.keys().next_back().map_or((0, 0), |(r, c)| (*r as usize + 1, *c as usize + 1));
+            let (nrows, ncols) = (nrows.max(last_link.0), ncols.max(last_link.1));
             let mut rows: Vec<Vec<CellView>> = (0..nrows)
                 .map(|r| {
                     let mut row: Vec<CellView> = (0..ncols)
                         .map(|c| {
                             let st = wb.styles.get(s.style_id(r, c) as usize);
                             let (fill, color) = st.map_or((None, None), |st| (st.fill, st.color));
-                            (s.cell(r, c).input_text(), s.value(r, c).display(), fill, color)
+                            (s.cell(r, c).input_text(), s.value(r, c).display(), fill, color, wb.follow_link(si, r, c))
                         })
                         .collect();
                     while row.last().is_some_and(blank) {
@@ -176,17 +181,21 @@ fn snapshot(wb: &Workbook) -> Snapshot {
         .collect()
 }
 
-/// The starting workbook: two sheets with a few values and formulas, one across sheets.
-/// Built directly (not through edits) so it has no undo history.
+/// The starting workbook: two sheets with a few values and formulas, one across sheets, and
+/// hyperlinks (one on an empty cell). Built directly (not through edits) so it has no undo history.
 fn start() -> Workbook {
     let sheet = |name: &str, rows: &[&[&str]]| {
         Sheet::from_rows(name, rows.iter().map(|r| r.iter().map(|s| input::parse_input(s)).collect()).collect())
     };
+    let mut sheet1 =
+        sheet("Sheet1", &[&["name", "qty", "x2"], &["b", "2", "=B2*2"], &["a", "5", "=B3*2"], &["c", "1", "=SUM(B2:B4)"]]);
+    let link =
+        |target: &str, location: &str| Hyperlink { target: target.into(), location: location.into(), tooltip: String::new() };
+    sheet1.links.insert((1, 0), link("https://example.com/b", ""));
+    sheet1.links.insert((2, 1), link("", "Sheet2!B2"));
+    sheet1.links.insert((4, 0), link("mailto:x@example.com", ""));
     Workbook::from_sheets(
-        vec![
-            sheet("Sheet1", &[&["name", "qty", "x2"], &["b", "2", "=B2*2"], &["a", "5", "=B3*2"], &["c", "1", "=SUM(B2:B4)"]]),
-            sheet("Sheet2", &[&["=Sheet1!B2+1", "7"], &["=A1*B1", "=SUM(Sheet1!B2:B4)"]]),
-        ],
+        vec![sheet1, sheet("Sheet2", &[&["=Sheet1!B2+1", "7"], &["=A1*B1", "=SUM(Sheet1!B2:B4)"]])],
         FileFormat::New,
     )
 }

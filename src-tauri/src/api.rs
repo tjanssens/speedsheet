@@ -338,6 +338,18 @@ pub fn dispatch(wb: &mut Workbook, cmd: &str, a: Json) -> Result<Json, String> {
                 None => ok(Json::Null),
             }
         }
+        "follow_link" => {
+            // Ctrl+click on a cell: where its link leads (null: no link). A place in the workbook
+            // comes with its view row too (null when a filter hides it).
+            let At { sheet, row, col } = args(a)?;
+            sheet_ok(wb, sheet)?;
+            let link = wb.sheets[sheet].data_row(row).and_then(|r| wb.follow_link(sheet, r, col));
+            let mut out = serde_json::to_value(&link).map_err(e)?;
+            if let Some(speedsheet_core::links::Follow::Cell { sheet, row, .. }) = link {
+                out["view_row"] = json!(wb.sheets.get(sheet).and_then(|s| s.view_row(row)));
+            }
+            ok(out)
+        }
         "toggle_checkbox" => {
             #[derive(Deserialize)]
             struct A {

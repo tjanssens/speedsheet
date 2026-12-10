@@ -95,6 +95,10 @@ pub(crate) struct SheetLayout {
     pub checkboxes: Vec<crate::controls::Checkbox>,
     /// (row, col, text) of cells with rich text.
     pub rich: Vec<(u32, u32, Arc<crate::rich::RichText>)>,
+    /// Hyperlinks by cell: `<hyperlink>` elements, their targets read from the sheet's relationships.
+    pub links: Vec<((u32, u32), crate::links::Hyperlink)>,
+    /// `<hyperlink>` elements as read: (cells, relationship id of the target, location, tooltip).
+    raw_links: Vec<(Area, Option<String>, String, String)>,
     /// Features in this sheet that SpeedSheet does not keep (see [`BookLayout::losses`]).
     pub losses: BTreeSet<&'static str>,
 }
@@ -439,6 +443,10 @@ pub(crate) fn read_book_layout<R: Read + Seek>(reader: R, palette_len: usize) ->
         let Some(path) = targets.get(&id).and_then(|t| find(t)) else { continue };
         let Ok(f) = zip.by_name(&path) else { continue };
         let mut layout = read_sheet_layout(BufReader::with_capacity(1 << 16, f), palette_len, &rich);
+        if !layout.raw_links.is_empty() {
+            let targets = relationships(&mut zip, &path);
+            resolve_links(&mut layout, &targets);
+        }
         if let Some(rid) = layout.legacy_drawing.take() {
             let vml = part_target(&mut zip, &path, &rid).and_then(|t| find(&t)).and_then(|p| read_entry(&mut zip, &p));
             if let Some(vml) = vml {
@@ -458,6 +466,63 @@ pub(crate) fn read_book_layout<R: Read + Seek>(reader: R, palette_len: usize) ->
         out.losses.insert("Form and ActiveX controls");
     }
     out
+}
+
+/// Reported for hyperlinks that cannot be kept (too long, a range too big, a missing target).
+pub(crate) const SOME_LINKS: &str = "Some hyperlinks";
+
+/// Hyperlinks over more cells than this are not kept (each cell gets a link of its own).
+const MAX_LINK_CELLS: u64 = 10_000;
+
+/// The relationships of `part` as written: id -> target.
+fn relationships<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, part: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let Some((dir, file)) = part.rsplit_once('/') else { return out };
+    let Some(rels) = read_entry(zip, &format!("{dir}/_rels/{file}.rels")) else { return out };
+    let mut x = xml(rels.as_bytes());
+    let mut buf = Vec::new();
+    loop {
+        match x.read_event_into(&mut buf) {
+            Ok(Event::Start(e) | Event::Empty(e)) if e.local_name().as_ref() == "Relationship" => {
+                if let (Some(id), Some(t)) = (attr(&e, "Id"), attr(&e, "Target")) {
+                    out.insert(id.into_owned(), t.into_owned());
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    out
+}
+
+/// Turn the sheet's `<hyperlink>` elements into links per cell; what cannot be kept is reported.
+fn resolve_links(l: &mut SheetLayout, targets: &HashMap<String, String>) {
+    for (area, rid, location, tooltip) in std::mem::take(&mut l.raw_links) {
+        let target = match rid {
+            Some(id) => match targets.get(&id) {
+                Some(t) => t.clone(),
+                None => {
+                    l.losses.insert(SOME_LINKS);
+                    continue;
+                }
+            },
+            None => String::new(),
+        };
+        let link = crate::links::Hyperlink { target, location, tooltip };
+        let cells = (area.r1 - area.r0) as u64 + 1;
+        let cells = cells * ((area.c1 - area.c0) as u64 + 1);
+        let in_sheet = (area.r1 as usize) < crate::MAX_ROWS && (area.c1 as usize) < crate::MAX_COLS;
+        if link.to_xlsx().is_none() || cells > MAX_LINK_CELLS || !in_sheet {
+            l.losses.insert(SOME_LINKS);
+            continue;
+        }
+        for r in area.r0..=area.r1 {
+            for c in area.c0..=area.c1 {
+                l.links.push(((r, c), link.clone()));
+            }
+        }
+    }
 }
 
 /// The part a relationship of `part` points to (`xl/worksheets/sheet1.xml` + `rId2` ->
@@ -780,9 +845,16 @@ fn read_sheet_layout<R: BufRead>(r: R, palette_len: usize, rich: &HashMap<u32, A
             "dataValidation" => {
                 l.losses.insert("Data validation (drop-down lists)");
             }
-            "hyperlink" => {
-                l.losses.insert("Hyperlinks");
-            }
+            "hyperlink" => match attr(&e, "ref").as_deref().and_then(parse_area) {
+                Some(area) => {
+                    let text = |name: &str| attr(&e, name).map(|v| v.into_owned()).unwrap_or_default();
+                    let rid = attr(&e, "id").map(|v| v.into_owned());
+                    l.raw_links.push((area, rid, text("location"), text("tooltip")));
+                }
+                None => {
+                    l.losses.insert(SOME_LINKS);
+                }
+            },
             "sheetProtection" if is_locked(&e, &["sheet"]) => {
                 l.losses.insert("Sheet protection");
             }
