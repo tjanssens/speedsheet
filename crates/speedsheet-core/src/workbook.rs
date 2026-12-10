@@ -608,6 +608,17 @@ impl Workbook {
                 sh.styles.pop();
             }
         }
+        // So do hyperlinks: the one of old row start + p goes to start + i.
+        let (lo, hi) = (start as u32, (start + perm.len()) as u32);
+        if sh.links.range((lo, 0)..(hi, 0)).next().is_some() {
+            let inv = Self::invert(perm);
+            let keys: Vec<_> = sh.links.range((lo, 0)..(hi, 0)).map(|(k, _)| *k).collect();
+            let moved: Vec<_> = keys.into_iter().filter_map(|k| sh.links.remove(&k).map(|h| (k, h))).collect();
+            for ((r, c), h) in moved {
+                let to = inv.get((r - lo) as usize).map_or(r, |&i| lo + i);
+                sh.links.insert((to, c), h);
+            }
+        }
         self.deps = None;
         broken
     }

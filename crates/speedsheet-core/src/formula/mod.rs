@@ -488,6 +488,13 @@ pub(crate) fn recalc(wb: &mut Workbook, dirty: HashSet<Pos>) -> usize {
     n
 }
 
+/// Evaluate part of a formula as if it stood in a cell (relative references count from there).
+pub(crate) fn evaluate_expr(wb: &Workbook, sheet: usize, row: u32, col: u32, expr: &Expr) -> Value {
+    let mut rc = Recalc::new(wb, HashSet::new());
+    let mut ev = Evaluator::new(&mut rc, sheet, row, col);
+    ev.eval_formula(expr)
+}
+
 /// Evaluate a formula without storing it, e.g. for a status bar.
 pub fn evaluate_standalone(wb: &Workbook, sheet: usize, src: &str) -> Value {
     let Ok(expr) = parse(src) else { return Value::Error(CellError::Name) };

@@ -58,6 +58,15 @@ export function uiState(): UiState {
 export function exposeTestHooks() {
   if (isTauri) return;
   // `call` goes to the engine as this window, so a test can compare the grid with the engine.
-  const hooks = { state: uiState, call: (cmd: string, args: Record<string, unknown>) => call<unknown>(cmd, args) };
+  const hooks = {
+    state: uiState,
+    call: (cmd: string, args: Record<string, unknown>) => call<unknown>(cmd, args),
+    /** The middle of a cell in page coordinates, to click it. */
+    cellCenter: (row: number, col: number) => {
+      const r = grid.cellRect(row, col);
+      const host = grid.scroller.getBoundingClientRect();
+      return { x: host.left + r.x + r.w / 2, y: host.top + r.y + r.h / 2 };
+    },
+  };
   (window as unknown as { __speedsheet: typeof hooks }).__speedsheet = hooks;
 }

@@ -9,7 +9,8 @@ import { openFeedback } from "./feedback";
 import { clearColors, cmdFillColor, cmdTextColor, editQuickColors, pickColor, setupFormat } from "./format";
 import { cmdNew, cmdOpen, cmdSave, cmdUndo } from "./files";
 import type { Rect } from "./grid";
-import { openMenu } from "./popover";
+import { followLink } from "./links";
+import { openMenu, type MenuItem } from "./popover";
 import { clearFilters, cmdFilter, cmdSort, cmdToggleFilter, openFilterFor } from "./sort-filter";
 import { checkForUpdates } from "./updates";
 import { $, busy, confirmDialog, fmtNum, isMac, spawn } from "./ui";
@@ -193,6 +194,7 @@ export function setupCommands() {
   grid.onFill = (src, dst) => spawn(fill(src, dst), "Can't fill");
   grid.onFillAuto = (src) => spawn(fillAuto(src), "Can't fill");
   grid.onCheckbox = (index) => spawn(toggleCheckbox(index), "Can't change the check box");
+  grid.onFollowLink = (row, col) => spawn(followLink(row, col), "Can't open the link");
   grid.onContextMenu = (x, y) => {
     openMenu(x, y, [
       { label: "Cut", hint: isMac ? "⌘X" : "Ctrl+X", action: () => spawn(copy(true), "Cut failed") },
@@ -200,6 +202,7 @@ export function setupCommands() {
       { label: "Paste", hint: isMac ? "⌘V" : "Ctrl+V", action: () => spawn(paste(), "Paste failed") },
       { label: "Clear contents", hint: "Del", action: () => spawn(clearSelection()) },
       { separator: true },
+      ...linkItems(),
       { label: "Fill color…", action: () => pickColor("fill", { x, y }) },
       { label: "Text color…", action: () => pickColor("color", { x, y }) },
       { label: "No colors", hint: isMac ? "⌘0" : "Ctrl+0", action: () => clearColors() },
@@ -210,6 +213,14 @@ export function setupCommands() {
       { label: "Filter this column…", action: () => cmdFilter() },
     ]);
   };
+}
+
+/** "Open link" when the cell under the menu has one. */
+function linkItems(): MenuItem[] {
+  const { row, col } = grid.active;
+  if (!grid.isLink(row, col)) return [];
+  const action = () => spawn(followLink(row, col), "Can't open the link");
+  return [{ label: "Open link", hint: isMac ? "⌘+click" : "Ctrl+click", action }, { separator: true }];
 }
 
 async function fill(src: Rect, dst: Rect) {

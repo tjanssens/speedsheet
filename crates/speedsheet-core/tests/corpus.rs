@@ -174,7 +174,7 @@ const WARNED_AS: &[(&str, Option<&[&str]>)] = &[
     ("xl/drawings/", Some(&["Charts", "Images", "Shapes and text boxes"])),
     ("<drawing>", Some(&["Charts", "Images", "Shapes and text boxes"])),
     ("<dataValidations>", Some(&["Data validation (drop-down lists)"])),
-    ("<hyperlinks>", Some(&["Hyperlinks"])),
+    ("<hyperlinks>", Some(&["Some hyperlinks"])),
     ("<headerFooter>", Some(&["Print headers and footers"])),
     ("<definedNames>", Some(&["Some defined names", "Print areas and print titles"])),
     ("<sheetProtection>", Some(&["Sheet protection"])),

@@ -2,16 +2,9 @@
 // under the user's own GitHub account without leaving the app; otherwise it goes the old way.
 // The login uses GitHub's device flow: show a code, the user enters it on github.com once, and
 // the app keeps the token in the OS keychain (all of that happens in src-tauri/src/github.rs).
-import { native, isTauri, errorText } from "./api";
+import { native, isTauri, errorText, openUrl } from "./api";
 import { escapeHtml, spawn, toast } from "./ui";
 import { accountText, type Account, type LoginCode } from "./github-account";
-
-async function openUrl(url: string) {
-  if (isTauri) {
-    const { openUrl } = await import("@tauri-apps/plugin-opener");
-    await openUrl(url);
-  } else window.open(url, "_blank", "noopener");
-}
 
 async function copyText(text: string) {
   if (isTauri) {

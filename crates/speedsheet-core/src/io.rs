@@ -127,6 +127,9 @@ fn map_error(e: &CellErrorType) -> CellError {
         CellErrorType::Num => CellError::Num,
         CellErrorType::Ref => CellError::Ref,
         CellErrorType::Value => CellError::Value,
+        // Newer errors (#SPILL!, #CALC!, #FIELD!, ...) come from features SpeedSheet does not
+        // compute; they are cached results of formulas, which are calculated again anyway.
+        _ => CellError::Value,
     }
 }
 
@@ -208,6 +211,7 @@ fn apply_layout(wb: &mut Workbook, palette: Vec<CellStyle>, mut layout: BookLayo
         sh.codename = l.codename;
         (sh.page, sh.tab_color) = l.page.finish();
         sh.checkboxes = l.checkboxes;
+        sh.links = l.links.into_iter().collect();
         for (r, c, rt) in l.rich {
             // Only where the text is the one calamine read (it also decodes `_x000D_` escapes).
             match sh.cell_mut(r as usize, c as usize) {
@@ -606,7 +610,7 @@ fn write_xlsx(wb: &Workbook, tmp: &Path, macros: bool) -> Result<()> {
         merges.sort_by_key(|m| (m.r0, m.c0));
         let mut next_merge = 0;
         let (nrows, _) = sh.extent();
-        let nrows = nrows.max(sh.row_heights.len());
+        let nrows = nrows.max(sh.row_heights.len()).max(sh.links.keys().next_back().map_or(0, |(r, _)| *r as usize + 1));
         for r in 0..nrows {
             let ri = r as u32;
             match sh.row_height(r) {
@@ -627,15 +631,24 @@ fn write_xlsx(wb: &Workbook, tmp: &Path, macros: bool) -> Result<()> {
             }
             let row = sh.rows.get(r).map(|v| v.as_slice()).unwrap_or(&[]);
             let srow = sh.styles.get(r).map(|v| v.as_slice()).unwrap_or(&[]);
-            let width = row.len().max(srow.len());
+            let links: Vec<_> = sh.links.range((ri, 0)..(ri + 1, 0)).collect();
+            let link_width = links.last().map_or(0, |((_, c), _)| *c as usize + 1);
+            let width = row.len().max(srow.len()).max(link_width);
+            let mut links = links.into_iter().peekable();
             for c in 0..width {
                 let cell = row.get(c).unwrap_or(&Cell::Empty);
                 let sid = srow.get(c).copied().unwrap_or(0) as usize;
                 let fmt = if sid == 0 { None } else { formats.get(sid) };
+                let linked = links.next_if(|((_, lc), _)| *lc as usize == c).map(|(_, h)| h);
                 let c = c as u16;
+                // The link is written with a text of its own; the cell's value replaces that below.
+                if let Some((url, h)) = linked.and_then(|h| h.to_xlsx().map(|u| (u, h))) {
+                    let link = rust_xlsxwriter::Url::new(url).set_tip(h.tooltip.as_str());
+                    ws.write_url_with_format(ri, c, link, fmt.unwrap_or(&default_fmt)).map_err(werr)?;
+                }
                 match cell {
                     Cell::Empty | Cell::Value(Value::Empty) => {
-                        if let Some(f) = fmt {
+                        if let Some(f) = fmt.or(linked.map(|_| &default_fmt)) {
                             ws.write_blank(ri, c, f).map_err(werr)?;
                         }
                     }

@@ -20,6 +20,8 @@ interface CacheEntry {
   block?: Block;
   /** Rich text runs by row-major index in the block. */
   rich?: Map<number, TextRun[]>;
+  /** Row-major indices of cells with a link. */
+  links?: Set<number>;
   pending?: boolean;
 }
 
@@ -131,6 +133,8 @@ export class Grid {
   onFill: (src: Rect, dst: Rect) => void = () => {};
   onFillAuto: (src: Rect) => void = () => {};
   onCheckbox: (index: number) => void = () => {};
+  /** Ctrl/Cmd+click on a cell with a link. */
+  onFollowLink: (row: number, col: number) => void = () => {};
   /** While a formula is being typed: clicking cells inserts references instead of selecting. */
   pointMode: null | {
     onPick: (r: Rect, dragging: boolean) => void;
@@ -387,6 +391,7 @@ export class Grid {
           if (sheet !== this.sheet) return;
           entry.block = b;
           entry.rich = b.rich ? new Map(b.rich.map(([k, r]) => [k, r.runs])) : undefined;
+          entry.links = b.links ? new Set(b.links) : undefined;
           entry.gen = gen;
           this.render();
           // With a filter on, the active cell's row number (name box) comes with its block.
@@ -417,6 +422,14 @@ export class Grid {
     if (i >= b.rows.length) return EMPTY;
     const k = i * b.cols + (col % BC);
     return { text: b.text[k], kind: b.kinds[k], style: b.styles?.[k] ?? 0, cf: b.cf?.[k] ?? 0, runs: e.rich?.get(k) };
+  }
+
+  /** Whether a cell has a link (as far as the loaded blocks know). */
+  isLink(row: number, col: number): boolean {
+    const e = this.blockFor(row, col);
+    const b = e?.block;
+    if (!b || !e.links || row % BR >= b.rows.length) return false;
+    return e.links.has((row % BR) * b.cols + (col % BC));
   }
 
   /** Data row number (0-based) shown in the row header for a view row. */

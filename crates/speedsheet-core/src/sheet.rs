@@ -116,6 +116,9 @@ pub struct Sheet {
     pub tab_color: Option<u32>,
     /// Form-control check boxes floating over the cells.
     pub checkboxes: Vec<crate::controls::Checkbox>,
+    /// Hyperlinks by (data row, col). They stay when the cell's value changes, like in Excel,
+    /// and move with their rows when the sheet is sorted.
+    pub links: std::collections::BTreeMap<(u32, u32), crate::links::Hyperlink>,
     cols_cache: usize,
 }
 

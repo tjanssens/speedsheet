@@ -139,6 +139,22 @@ export interface Block {
   cf?: number[];
   /** Cells with rich text: [row-major index, runs]. */
   rich?: [number, { runs: TextRun[] }][];
+  /** Row-major indices of cells with a link (Ctrl+click follows it). */
+  links?: number[];
+}
+
+/** Where a cell's link leads (`follow_link`). */
+export type LinkTarget =
+  | { kind: "web"; url: string }
+  | { kind: "cell"; sheet: number; row: number; col: number; view_row: number | null }
+  | { kind: "other"; target: string };
+
+/** Open a web page or a new mail in the system's browser or mail app. */
+export async function openUrl(url: string) {
+  if (isTauri) {
+    const { openUrl } = await import("@tauri-apps/plugin-opener");
+    await openUrl(url);
+  } else window.open(url, "_blank", "noopener");
 }
 
 /** The font of a run of rich text; a run without one has the cell's font. */
