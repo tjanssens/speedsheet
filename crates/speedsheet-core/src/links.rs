@@ -182,7 +182,17 @@ mod tests {
         assert_eq!(web_address("  HTTP://x.be ").as_deref(), Some("HTTP://x.be"));
         assert_eq!(web_address("www.example.com").as_deref(), Some("https://www.example.com"));
         assert_eq!(web_address("mailto:tom@example.com").as_deref(), Some("mailto:tom@example.com"));
-        for no in ["", "www.", "https://", "see https://x.be", "file:///C:/x.exe", "javascript:alert(1)", "ftp://x", "x.be"] {
+        for no in [
+            "",
+            "www.",
+            "https://",
+            "see https://x.be",
+            "file:///C:/x.exe",
+            "javascript:alert(1)",
+            "ftp://x",
+            "x.be",
+            "https://x\u{1}.be",
+        ] {
             assert_eq!(web_address(no), None, "{no}");
         }
     }

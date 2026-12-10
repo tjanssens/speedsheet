@@ -482,14 +482,15 @@ fn relationships<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, part: &str) -> Ha
     let mut x = xml(rels.as_bytes());
     let mut buf = Vec::new();
     loop {
-        match x.read_event_into(&mut buf) {
-            Ok(Event::Start(e) | Event::Empty(e)) if e.local_name().as_ref() == "Relationship" => {
-                if let (Some(id), Some(t)) = (attr(&e, "Id"), attr(&e, "Target")) {
-                    out.insert(id.into_owned(), t.into_owned());
-                }
-            }
+        let ev = match x.read_event_into(&mut buf) {
             Ok(Event::Eof) | Err(_) => break,
-            _ => {}
+            Ok(ev) => ev,
+        };
+        // Only `<Relationship>` elements have both.
+        if let Event::Start(e) | Event::Empty(e) = ev {
+            if let (Some(id), Some(t)) = (attr(&e, "Id"), attr(&e, "Target")) {
+                out.insert(id.into_owned(), t.into_owned());
+            }
         }
         buf.clear();
     }

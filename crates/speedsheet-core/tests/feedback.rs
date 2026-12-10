@@ -813,6 +813,9 @@ fn hyperlink_formulas_and_typed_addresses_are_links() {
         set(&mut wb, 0, 4, i, &format!("=HYPERLINK(\"{place}\")"));
         assert_eq!(wb.follow_link(0, 4, i), Some(Follow::Other { target: place.to_string() }), "{place}");
     }
+    // An empty link location is no link.
+    set(&mut wb, 0, 7, 0, "=HYPERLINK(\"  \",\"empty\")");
+    assert_eq!(wb.follow_link(0, 7, 0), None);
     // Names may point at names, three deep.
     for (n, f) in [("Hop_a", "Hop_b"), ("Hop_b", "Hop_c"), ("Hop_c", "Hop_d"), ("Hop_d", "Sheet2!B7")] {
         wb.names.push(name(n, f));
