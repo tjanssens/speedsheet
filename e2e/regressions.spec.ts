@@ -338,12 +338,15 @@ test("Ctrl+click and the context menu open the link in a cell", async ({ page })
   await expect(nameBox).toHaveValue("C5");
 
   // The context menu offers "Open link" on a link only.
+  await nameBox.fill("B20");
+  await nameBox.press("Enter");
+  await settled();
   const b20again = await center(19, 1);
   await page.mouse.click(b20again.x, b20again.y, { button: "right" });
   await page.getByText("Open link").click();
   await expect.poll(opened).toEqual(["https://example.com/b20", "https://example.com/b20"]);
-  const b22 = await center(21, 1);
-  await page.mouse.click(b22.x, b22.y, { button: "right" });
+  const b19 = await center(18, 1);
+  await page.mouse.click(b19.x, b19.y, { button: "right" });
   await expect(page.getByText("Clear contents")).toBeVisible();
   await expect(page.getByText("Open link")).toHaveCount(0);
 });
