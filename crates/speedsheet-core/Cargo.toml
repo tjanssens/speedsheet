@@ -7,7 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-calamine = { version = "0.38", features = ["dates"] }
+calamine = { version = "0.40", features = ["dates"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rust_xlsxwriter = { version = "0.104", features = ["constant_memory", "ryu", "chrono"] }
 csv = "1.3"

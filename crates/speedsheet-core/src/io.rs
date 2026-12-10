@@ -127,6 +127,9 @@ fn map_error(e: &CellErrorType) -> CellError {
         CellErrorType::Num => CellError::Num,
         CellErrorType::Ref => CellError::Ref,
         CellErrorType::Value => CellError::Value,
+        // Newer errors (#SPILL!, #CALC!, #FIELD!, ...) come from features SpeedSheet does not
+        // compute; they are cached results of formulas, which are calculated again anyway.
+        _ => CellError::Value,
     }
 }
 
