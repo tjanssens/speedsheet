@@ -1027,6 +1027,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hyperlink_ranges_become_links_per_cell_up_to_a_limit() {
+        let read = |refs: &[&str]| {
+            let mut l = SheetLayout::default();
+            for r in refs {
+                l.raw_links.push((parse_area(r).unwrap(), Some("rId1".into()), String::new(), String::new()));
+            }
+            let targets = HashMap::from([("rId1".to_string(), "https://x.be".to_string())]);
+            resolve_links(&mut l, &targets);
+            (l.links.len(), l.losses.contains(SOME_LINKS))
+        };
+        assert_eq!(read(&["B2:C4"]), (6, false));
+        // 100 cells far down the sheet: counted from the range's own first row.
+        assert_eq!(read(&["A5001:A5100"]), (100, false));
+        assert_eq!(read(&["A1:A10000"]), (10_000, false));
+        assert_eq!(read(&["C1:C5000"]), (5_000, false));
+        assert_eq!(read(&["A1:A10001"]), (0, true), "too many cells: reported, not kept");
+        assert_eq!(read(&["A1:B5001"]), (0, true));
+        // Outside the sheet.
+        assert_eq!(read(&["XFD1048576"]), (1, false));
+        assert_eq!(read(&["XFE1"]), (0, true));
+        assert_eq!(read(&["A1048577"]), (0, true));
+        let mut l = SheetLayout::default();
+        l.raw_links.push((parse_area("A1").unwrap(), Some("rId9".into()), String::new(), String::new()));
+        resolve_links(&mut l, &HashMap::new());
+        assert!(l.links.is_empty() && l.losses.contains(SOME_LINKS), "a missing target is reported");
+    }
+
+    #[test]
     fn refs() {
         assert_eq!(parse_ref("A1"), Some((0, 0)));
         assert_eq!(parse_ref("$AB$12"), Some((11, 27)));

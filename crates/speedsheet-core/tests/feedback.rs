@@ -807,6 +807,22 @@ fn hyperlink_formulas_and_typed_addresses_are_links() {
     assert_eq!(wb.follow_link(0, 2, 3), web("mailto:a@b.c"));
     assert_eq!(wb.follow_link(0, 9, 9), None);
     assert_eq!(wb.follow_link(5, 0, 0), None, "no such sheet");
+    // Places that are not on a sheet, and names that point at each other, lead nowhere.
+    wb.names.push(name("Loop", "Loop"));
+    for (i, place) in ["#Sheet2!XFE1", "#Sheet2!A1048577", "#Loop", "#Nowhere!A1"].iter().enumerate() {
+        set(&mut wb, 0, 4, i, &format!("=HYPERLINK(\"{place}\")"));
+        assert_eq!(wb.follow_link(0, 4, i), Some(Follow::Other { target: place.to_string() }), "{place}");
+    }
+    // Names may point at names, three deep.
+    for (n, f) in [("Hop_a", "Hop_b"), ("Hop_b", "Hop_c"), ("Hop_c", "Hop_d"), ("Hop_d", "Sheet2!B7")] {
+        wb.names.push(name(n, f));
+    }
+    set(&mut wb, 0, 6, 0, "=HYPERLINK(\"#Hop_b\")");
+    assert_eq!(wb.follow_link(0, 6, 0), Some(Follow::Cell { sheet: 1, row: 6, col: 1 }));
+    set(&mut wb, 0, 6, 1, "=HYPERLINK(\"#Hop_a\")");
+    assert_eq!(wb.follow_link(0, 6, 1), Some(Follow::Other { target: "#Hop_a".into() }));
+    set(&mut wb, 0, 5, 0, "=HYPERLINK(\"#Sheet2!XFD1048576\")");
+    assert_eq!(wb.follow_link(0, 5, 0), Some(Follow::Cell { sheet: 1, row: 1_048_575, col: 16_383 }));
     let block = speedsheet_core::ops::block(&wb, 0, 0, 2, 0, 3);
     assert_eq!(block.links, vec![0, 1, 4, 5, 6, 8, 9, 11]);
 }

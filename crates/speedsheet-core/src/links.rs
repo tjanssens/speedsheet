@@ -149,7 +149,7 @@ impl Workbook {
             return ((r as usize) < crate::MAX_ROWS && (c as usize) < crate::MAX_COLS)
                 .then_some((target, r as usize, c as usize));
         }
-        // A defined name: follow its definition once or twice (a name may point at a name).
+        // A defined name: follow its definition (a name may point at a name, up to three deep).
         if sheet_name.is_none() && depth < 3 {
             let def = self.name_formula(addr, sheet)?.to_string();
             return self.place(sheet, &def, depth + 1);
