@@ -64,7 +64,7 @@ jobs:
       - name: Versions agree (package.json, Cargo.toml, tauri.conf.json)
         run: scripts/check-versions.sh
       - uses: Swatinem/rust-cache@v2
-      - uses: awalsh128/cache-apt-pkgs-action@v2.0.0
+      - uses: awalsh128/cache-apt-pkgs-action@v2.1.0
         with:
           packages: ${{ env.TAURI_LINUX_DEPS }}
           version: 1
@@ -89,7 +89,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: awalsh128/cache-apt-pkgs-action@v2.0.0
+      - uses: awalsh128/cache-apt-pkgs-action@v2.1.0
         with:
           packages: ${{ env.TAURI_LINUX_DEPS }}
           version: 1
